@@ -11,8 +11,9 @@
 | [0007](0007-vpn-management-scope.md) | VPN management is in scope; AI remains deferred | Accepted |
 | [0008](0008-engagement-network-isolation-profile.md) | Isolated gateway mode for engagement networks | Accepted; decision 3 superseded by 0009 |
 | [0009](0009-remove-legacy-internal-profile.md) | Remove the legacy internal network profile | Accepted |
-| [0010](0010-scoped-connectivity-profile.md) | Scoped connectivity profile for authorized external targets | Proposed; not implemented |
+| [0010](0010-scoped-connectivity-profile.md) | Scoped connectivity profile for authorized external targets | Proposed; superseded by 0012 |
 | [0011](0011-gui-session-in-existing-runner.md) | Optional GUI sessions in the existing engagement runner | Proposed; prototype only |
+| [0012](0012-scoped-network-enforcement.md) | Scoped network enforcement: host boundary and policy gateway | Accepted; implemented in M2 |
 
 An ADR is required for any change that weakens a security invariant listed in
 `SECURITY.md`. Supersede an ADR with a new record; do not edit history.

@@ -1,6 +1,6 @@
 # ADR-0010: Scoped connectivity profile for authorized external targets
 
-- Status: Proposed; not implemented in M1
+- Status: Superseded by ADR-0012; the profile is implemented in M2
 - Date: 2026-11-08
 - Related: ADR-0003 (scope enforcement), ADR-0007 (VPN scope), ADR-0009
 
@@ -52,3 +52,11 @@ whose only route is a controlled gateway that enforces the engagement scope.
   redirects, IPv4, and IPv6.
 - The default remains `isolated`; `scoped` requires an explicit engagement
   configuration and a running gateway.
+
+## Implementation note
+
+ADR-0012 records the root causes found in the implementation investigation and
+the enforcement model that was built: a per-engagement runner network whose
+only route is a managed policy gateway, a host-side input rule that closes the
+host-bound path, and verification of the applied policy before a runner is
+created.
