@@ -15,7 +15,7 @@ from typing import Any
 
 from haibox.errors import ContainerError, RuntimeFailure
 from haibox.models import NetworkProfile, Scope
-from haibox.runtime.base import ContainerInfo, ExecResult, ExecStream, ImageInfo
+from haibox.runtime.base import ContainerInfo, ExecResult, ExecStream, ImageInfo, NetworkInfo
 from haibox.runtime.process import ProcessResult, ProcessStream
 from haibox.runtime.spec import ContainerSpec
 from haibox.runtime.vpn_spec import VpnGatewaySpec
@@ -33,6 +33,7 @@ class FakeRuntime:
     build_output: str = "fake build output"
     containers: dict[str, ContainerInfo] = field(default_factory=dict)
     networks: dict[str, str] = field(default_factory=dict)
+    network_profiles: dict[str, str] = field(default_factory=dict)
     vpn_networks: dict[str, str] = field(default_factory=dict)
     policies: dict[str, Scope] = field(default_factory=dict)
     missing_images: set[str] = field(default_factory=set)
@@ -63,10 +64,33 @@ class FakeRuntime:
     ) -> None:
         self._record("network_create", name, engagement_id, network_profile)
         self.networks.setdefault(name, engagement_id)
+        if network_profile:
+            self.network_profiles[name] = network_profile
 
     def network_exists(self, name: str) -> bool:
         self._record("network_exists", name)
         return name == "none" or name in self.networks or name in self.vpn_networks
+
+    def network_inspect(self, name: str) -> NetworkInfo:
+        self._record("network_inspect", name)
+        if name not in self.networks:
+            raise ContainerError(f"network not found: {name}")
+        profile = self.network_profiles.get(name)
+        return NetworkInfo(
+            id="fake-network-id-000000",
+            name=name,
+            driver="bridge",
+            internal=True,
+            labels={
+                "haibox.managed": "true",
+                "haibox.engagement": self.networks[name],
+                "haibox.network-profile": profile or "isolated",
+            },
+            gateway_mode_ipv4="isolated",
+            gateway_mode_ipv6="isolated",
+            subnet=None,
+            gateway=None,
+        )
 
     def network_remove(
         self, name: str, network_profile: NetworkProfile | None = None
@@ -75,6 +99,7 @@ class FakeRuntime:
         if name not in self.networks:
             raise ContainerError(f"network not found: {name}")
         del self.networks[name]
+        self.network_profiles.pop(name, None)
 
     def vpn_network_create(self, name: str, vpn_name: str) -> None:
         self._record("vpn_network_create", name, vpn_name)
@@ -90,6 +115,11 @@ class FakeRuntime:
     def apply_policy(self, scope: Scope, bridge: str, engagement_id: str) -> None:
         self._record("apply_policy", scope, bridge, engagement_id)
         self.policies[engagement_id] = scope
+
+    def verify_policy(self, engagement_id: str, bridge: str) -> None:
+        self._record("verify_policy", engagement_id, bridge)
+        if engagement_id not in self.policies:
+            raise ContainerError(f"no policy for engagement: {engagement_id}")
 
     def remove_policy(self, engagement_id: str) -> None:
         self._record("remove_policy", engagement_id)

@@ -29,6 +29,22 @@ def spec(engagement: Engagement, paths: Paths) -> ContainerSpec:
     return ContainerSpec.from_engagement(engagement, paths)
 
 
+def _policy_listing(engagement_id: str, bridge: str = "br-network-id") -> str:
+    """A read-back listing of a healthy engagement table."""
+
+    return (
+        f"table inet haibox-{engagement_id} {{\n"
+        "\tchain input {\n"
+        "\t\ttype filter hook input priority -10; policy accept;\n"
+        f'\t\tiifname "{bridge}" drop comment "host-bound"\n'
+        "\t}\n"
+        "\tchain forward {\n"
+        "\t\ttype filter hook forward priority 0; policy drop;\n"
+        "\t}\n"
+        "}\n"
+    )
+
+
 def _cli(
     handler,
     *,
@@ -404,7 +420,9 @@ def test_network_exists_handles_none() -> None:
     assert runner.calls == []
 
 
-def test_network_create_uses_the_requested_profile_over_global_config() -> None:
+def test_scoped_network_create_is_internal_and_labeled() -> None:
+    """A scoped network must have no default route, like an isolated one."""
+
     created = False
 
     def handler(args: list[str], kwargs: dict[str, Any]):
@@ -412,7 +430,7 @@ def test_network_create_uses_the_requested_profile_over_global_config() -> None:
         del kwargs
         if "network" in args and "inspect" in args:
             return (
-                process_ok(_network_payload(network_profile="scoped", internal=False))
+                process_ok(_network_payload(network_profile="scoped", internal=True))
                 if created
                 else process_fail("not found")
             )
@@ -425,9 +443,23 @@ def test_network_create_uses_the_requested_profile_over_global_config() -> None:
     cli, runner = _cli(handler, network_profile="isolated")
     cli.network_create("haibox-demo-net", "demo", network_profile="scoped")
     create = next(call for call in runner.calls if "network" in call and "create" in call)
-    assert "--internal" not in create
+    assert "--internal" in create
     assert "haibox.network-profile=scoped" in create
-    assert "com.docker.network.bridge.gateway_mode_ipv4=isolated" not in create
+    assert "com.docker.network.bridge.gateway_mode_ipv4=isolated" in create
+
+
+def test_a_non_internal_scoped_network_is_refused() -> None:
+    """Without --internal the runner would have a default route to the host."""
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload(network_profile="scoped", internal=False))
+        return process_fail("unexpected")
+
+    cli, _ = _cli(handler, network_profile="scoped")
+    with pytest.raises(ContainerError, match="is not an internal network"):
+        cli.network_create("haibox-demo-net", "demo", network_profile="scoped")
 
 
 def test_create_container_uses_the_spec_profile_not_global_config(
@@ -442,13 +474,13 @@ def test_create_container_uses_the_spec_profile_not_global_config(
         nonlocal created, network_created
         del kwargs
         if args and args[0] == "nft":
+            if "list" in args:
+                return process_ok(_policy_listing("demo"))
             return process_ok()
         if "network" in args and "inspect" in args:
             if not network_created:
                 return process_fail("not found")
-            return process_ok(
-                _network_payload(network_profile="scoped", internal=False)
-            )
+            return process_ok(_network_payload(network_profile="scoped", internal=True))
         if "network" in args and "create" in args:
             network_created = True
             return process_ok()
@@ -464,12 +496,10 @@ def test_create_container_uses_the_spec_profile_not_global_config(
     # Global config says isolated; the engagement snapshot says scoped.
     cli, runner = _cli(handler, network_profile="isolated")
     assert cli.create_container(scoped_spec) == "container-id"
-    network_create = next(
-        call for call in runner.calls if "network" in call and "create" in call
-    )
+    network_create = next(call for call in runner.calls if "network" in call and "create" in call)
     assert "haibox.network-profile=scoped" in network_create
-    assert "--internal" not in network_create
-    assert any(call[:2] == ["nft", "-f"] for call in runner.calls)
+    assert "--internal" in network_create
+    assert any(call[-3:] == ["nft", "-f", "-"] for call in runner.calls)
 
 
 def test_scoped_container_fails_closed_without_a_bridge(spec: ContainerSpec) -> None:
@@ -485,9 +515,7 @@ def test_scoped_container_fails_closed_without_a_bridge(spec: ContainerSpec) -> 
             if not network_created:
                 return process_fail("not found")
             return process_ok(
-                _network_payload(
-                    network_profile="scoped", internal=False, network_id=""
-                )
+                _network_payload(network_profile="scoped", internal=True, network_id="")
             )
         if "network" in args and "create" in args:
             network_created = True
@@ -502,6 +530,39 @@ def test_scoped_container_fails_closed_without_a_bridge(spec: ContainerSpec) -> 
     assert not any(
         "create" in call and "--read-only" in call for call in runner.calls
     )
+
+
+def test_scoped_runner_is_refused_when_the_policy_does_not_verify(
+    spec: ContainerSpec,
+) -> None:
+    """A table that loaded but does not default to drop must abort creation."""
+
+    scoped_spec = dataclasses.replace(spec, network_profile="scoped")
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if args and args[0] == "nft":
+            if "list" in args:
+                # Loaded, but the forward chain accepts by default.
+                return process_ok(
+                    "table inet haibox-demo {\n"
+                    "\tchain input {\n"
+                    '\t\tiifname "br-network-id" drop\n'
+                    "\t}\n"
+                    "\tchain forward {\n"
+                    "\t\ttype filter hook forward priority 0; policy accept;\n"
+                    "\t}\n"
+                    "}\n"
+                )
+            return process_ok()
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload(network_profile="scoped", internal=True))
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler, network_profile="scoped")
+    with pytest.raises(RuntimeFailure, match="does not default to drop"):
+        cli.create_container(scoped_spec)
+    assert not any("create" in call and "--read-only" in call for call in runner.calls)
 
 
 def test_network_remove_cleans_up_scoped_policy_before_the_network() -> None:

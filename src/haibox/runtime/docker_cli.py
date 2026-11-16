@@ -211,7 +211,12 @@ class DockerCli:
             self._require_network_profile(info, profile)
             return
         args = ["network", "create", "--driver", "bridge"]
-        if profile == "isolated":
+        if profile in ("isolated", "scoped"):
+            # Both profiles remove the runner's path off its own segment:
+            # --internal leaves the host with no address on the bridge, so the
+            # runner has no default route.  For ``scoped`` this is what makes an
+            # out-of-scope destination unreachable by construction rather than
+            # by rule evaluation (ADR-0012).
             args.extend(
                 [
                     "--internal",
@@ -325,27 +330,31 @@ class DockerCli:
         self, info: NetworkInfo, network_profile: NetworkProfile | None = None
     ) -> None:
         profile = network_profile or self.network_profile
-        if profile == "isolated":
-            if (
-                info.gateway_mode_ipv4 != "isolated"
-                or info.gateway_mode_ipv6 != "isolated"
-            ):
-                raise ContainerError(
-                    f"refusing network {info.name!r}: it does not use Docker's "
-                    "isolated gateway profile; remove and recreate it. The legacy "
-                    "'internal' profile has been removed because it exposed the "
-                    "host gateway to runners"
-                )
-            if info.gateway:
-                raise ContainerError(
-                    f"refusing network {info.name!r}: it still has a host gateway "
-                    f"address ({info.gateway})"
-                )
-        elif profile == "scoped":
-            if info.labels.get("haibox.network-profile") != "scoped":
-                raise ContainerError(
-                    f"refusing network {info.name!r}: missing haibox.network-profile=scoped label"
-                )
+        if profile == "scoped" and info.labels.get("haibox.network-profile") != "scoped":
+            raise ContainerError(
+                f"refusing network {info.name!r}: missing haibox.network-profile=scoped label"
+            )
+        # Both profiles are held to the same shape: an internal bridge with
+        # Docker's isolated gateway mode, so the host has no address on it and a
+        # runner has no default route.  For ``scoped`` this is what makes an
+        # out-of-scope destination unreachable by construction rather than by
+        # rule evaluation (ADR-0012).
+        if not info.internal:
+            raise ContainerError(
+                f"refusing network {info.name!r}: it is not an internal network, so a "
+                "runner would have a default route to the host. The legacy 'internal' "
+                "profile has been removed because it exposed the host gateway to runners"
+            )
+        if info.gateway_mode_ipv4 != "isolated" or info.gateway_mode_ipv6 != "isolated":
+            raise ContainerError(
+                f"refusing network {info.name!r}: it does not use Docker's "
+                "isolated gateway profile; remove and recreate it"
+            )
+        if info.gateway:
+            raise ContainerError(
+                f"refusing network {info.name!r}: it still has a host gateway "
+                f"address ({info.gateway})"
+            )
 
     def network_remove(
         self, name: str, network_profile: NetworkProfile | None = None
@@ -379,6 +388,12 @@ class DockerCli:
         policy = NftablesPolicy(scope=scope, bridge=bridge, engagement_id=engagement_id)
         policy.apply(self.runner)
 
+    def verify_policy(self, engagement_id: str, bridge: str) -> None:
+        """Read the engagement table back and check that it is in force."""
+
+        policy = NftablesPolicy(scope=Scope(), bridge=bridge, engagement_id=engagement_id)
+        policy.verify(self.runner)
+
     def remove_policy(self, engagement_id: str) -> None:
         policy = NftablesPolicy(scope=Scope(), bridge="br-stub", engagement_id=engagement_id)
         policy.remove(self.runner)
@@ -409,20 +424,12 @@ class DockerCli:
         network_profile: NetworkProfile = (
             "isolated" if spec.network_profile == "none" else spec.network_profile
         )
+        # The network is created (or reused) first, because the enforcement
+        # check needs to inspect it.  Creation itself validates the profile
+        # shape, so a wrong existing network is refused either way.
         self.ensure_network(spec.network, engagement_id, network_profile)
         if network_profile == "scoped" and spec.network != "none":
-            net_info = self.network_inspect(spec.network)
-            bridge = net_info.bridge_interface
-            if bridge is None:
-                # Fail closed: without a resolvable bridge there is no policy
-                # enforcement point, so the runner must not be created.
-                raise ContainerError(
-                    f"refusing to create a scoped runner: network {spec.network!r} "
-                    "does not expose a bridge interface, so the nftables policy "
-                    "cannot be applied"
-                )
-            scope = load_scope(spec.scope_file)
-            self.apply_policy(scope, bridge, engagement_id)
+            self._require_scoped_enforcement(spec, engagement_id)
         result = self._check(spec.to_create_args(), timeout=max(self.settings.timeout_seconds, 120))
         container_id = result.stdout.strip()
         try:
@@ -434,6 +441,33 @@ class DockerCli:
             self._run(["rm", "--force", "--volumes", spec.name])
             raise
         return container_id
+
+    def _require_scoped_enforcement(self, spec: ContainerSpec, engagement_id: str) -> None:
+        """Refuse to create a scoped runner unless the boundary is in force.
+
+        A scoped runner has no default route, so the block is structural. These
+        checks cover what the routing does not: the network really has the
+        isolated shape, and the host-bound path is closed by a policy that
+        loaded and verified.
+        """
+
+        net_info = self.network_inspect(spec.network)
+        self._require_network_profile(net_info, "scoped")
+
+        # The host-bound path must be closed and verified: traffic from the
+        # runner bridge addressed to the host never reaches the forward hook, so
+        # the input rule is the only thing protecting host services, Docker's
+        # embedded DNS and the metadata address.
+        bridge = net_info.bridge_interface
+        if bridge is None:
+            raise ContainerError(
+                f"refusing to create a scoped runner: network {spec.network!r} "
+                "does not expose a bridge interface, so the nftables policy "
+                "cannot be applied"
+            )
+        scope = load_scope(spec.scope_file)
+        self.apply_policy(scope, bridge, engagement_id)
+        self.verify_policy(engagement_id, bridge)
 
     def create_vpn_gateway(self, spec: VpnGatewaySpec) -> str:
         if self.inspect_container_optional(spec.name) is not None:
