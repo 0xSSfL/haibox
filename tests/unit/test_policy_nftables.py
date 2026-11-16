@@ -91,10 +91,13 @@ class TestBasicStructure:
 class TestEmptyScope:
     def test_empty_scope_has_no_target_accept_rules(self) -> None:
         rs = _ruleset()
-        # Non-comment accept lines: non-engagement bypass, established/related, and same-bridge.
+        # Non-comment accept lines: non-engagement bypass, reply traffic, and
+        # same-bridge.  Chain declarations are not rules.
         accept_lines = [
             line.strip() for line in rs.splitlines()
-            if "accept" in line and not line.strip().startswith("#")
+            if "accept" in line
+            and not line.strip().startswith("#")
+            and not line.strip().startswith("type filter hook")
         ]
         assert len(accept_lines) == 3, f"unexpected accept lines: {accept_lines}"
         assert any("iifname !=" in line for line in accept_lines)
@@ -380,3 +383,82 @@ class TestApplyAndRemove:
         msg = r"(?s)nft policy remove failed.*permission denied"
         with pytest.raises(RuntimeFailure, match=msg):
             policy.remove(runner)
+
+
+# ---------------------------------------------------------------------------
+# Host-bound traffic and verification
+# ---------------------------------------------------------------------------
+
+
+class TestHostBoundTraffic:
+    def test_input_chain_drops_traffic_from_the_bridge(self) -> None:
+        rs = _ruleset(bridge="br-abc123")
+        assert "chain input" in rs
+        assert 'iifname "br-abc123" drop comment "host-bound"' in rs
+
+    def test_input_chain_precedes_the_forward_chain(self) -> None:
+        rs = _ruleset()
+        assert rs.index("chain input") < rs.index("chain forward")
+
+    def test_established_traffic_is_scoped_to_the_bridge(self) -> None:
+        """A blanket established accept would keep a revoked flow alive."""
+        rs = _ruleset(bridge="br-abc123")
+        assert 'ct state established,related oifname "br-abc123" accept' in rs
+        assert "ct state established,related accept" not in rs
+
+
+class TestVerify:
+    _LISTING = (
+        "table inet haibox-test-verify {\n"
+        "\tchain input {\n"
+        "\t\ttype filter hook input priority -10; policy accept;\n"
+        '\t\tiifname "br-test0" drop comment "host-bound"\n'
+        "\t}\n"
+        "\tchain forward {\n"
+        "\t\ttype filter hook forward priority 0; policy drop;\n"
+        "\t}\n"
+        "}\n"
+    )
+
+    def test_verify_accepts_a_policy_in_force(self) -> None:
+        policy = _policy(engagement_id="test-verify")
+        runner = RecordingRunner(ProcessResult(("nft",), 0, self._LISTING, ""))
+        policy.verify(runner)
+        assert runner.calls[0]["args"] == [
+            "nft",
+            "list",
+            "table",
+            "inet",
+            "haibox-test-verify",
+        ]
+
+    def test_verify_fails_when_the_table_is_not_loaded(self) -> None:
+        policy = _policy(engagement_id="test-verify")
+        runner = RecordingRunner(
+            ProcessResult(("nft",), 1, "", "Error: No such file or directory")
+        )
+        with pytest.raises(RuntimeFailure, match="not loaded"):
+            policy.verify(runner)
+
+    def test_verify_fails_without_a_drop_policy(self) -> None:
+        policy = _policy(engagement_id="test-verify")
+        listing = self._LISTING.replace("policy drop;", "policy accept;")
+        runner = RecordingRunner(ProcessResult(("nft",), 0, listing, ""))
+        with pytest.raises(RuntimeFailure, match="does not default to drop"):
+            policy.verify(runner)
+
+    def test_verify_fails_without_the_input_chain(self) -> None:
+        policy = _policy(engagement_id="test-verify")
+        listing = "\n".join(
+            line for line in self._LISTING.splitlines() if "input" not in line
+        )
+        runner = RecordingRunner(ProcessResult(("nft",), 0, listing, ""))
+        with pytest.raises(RuntimeFailure, match="input chain is missing"):
+            policy.verify(runner)
+
+    def test_verify_fails_when_the_bridge_is_not_covered(self) -> None:
+        policy = _policy(engagement_id="test-verify")
+        listing = self._LISTING.replace('iifname "br-test0" drop comment "host-bound"', "")
+        runner = RecordingRunner(ProcessResult(("nft",), 0, listing, ""))
+        with pytest.raises(RuntimeFailure, match="is not covered"):
+            policy.verify(runner)

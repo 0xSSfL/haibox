@@ -6,13 +6,17 @@ and *before* any runner container is started.  Applying the policy again
 flushes and replaces the existing rules, so a restart cannot accumulate
 duplicate rules.  Teardown removes the table so host rules remain clean.
 
-Design principles (ADR-0003, ADR-0010):
+Design principles (ADR-0003, ADR-0010, ADR-0011):
 - Fail-closed: if ``apply()`` fails the caller must abort the engagement.
+- Verified: ``apply()`` is followed by ``verify()``, so a table that did not
+  load, or that lost its drop policies, cannot pass as "applied".
 - Exclusions win over the allowlist (same as the advisory ScopeMatcher).
 - Cloud-metadata (169.254.169.254), loopback, and link-local addresses are
   always dropped regardless of scope content.
 - Same-bridge inter-container traffic is always permitted (runners in the
   same engagement may communicate).
+- Host-bound traffic from the engagement bridge is dropped: it never reaches
+  the forward hook, so it has its own rule in the input chain.
 - All other traffic is dropped by the chain's default policy.
 """
 
@@ -24,18 +28,19 @@ from dataclasses import dataclass
 
 from haibox.errors import RuntimeFailure
 from haibox.models import Scope
+from haibox.policy.scope_rules import classify_entry
 from haibox.runtime.process import CommandRunner
 
 _BRIDGE_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,15}$")
 
 # Addresses that must never be reachable from an engagement container.
 _ALWAYS_DROP_V4: tuple[str, ...] = (
-    "127.0.0.0/8",       # loopback
-    "169.254.0.0/16",    # link-local (includes cloud metadata)
-    "169.254.169.254",   # EC2 / GCP / Azure IMDS — explicit for clarity
+    "127.0.0.0/8",  # loopback
+    "169.254.0.0/16",  # link-local (includes cloud metadata)
+    "169.254.169.254",  # EC2 / GCP / Azure IMDS — explicit for clarity
 )
 _ALWAYS_DROP_V6: tuple[str, ...] = (
-    "::1",        # IPv6 loopback
+    "::1",  # IPv6 loopback
     "fe80::/10",  # IPv6 link-local
 )
 
@@ -52,9 +57,9 @@ class PolicyRule:
     verdict: str  # "accept" or "drop"
     comment: str
     # At most one of the following is set.
-    cidr: str | None = None      # e.g. "192.168.1.0/24"
-    address: str | None = None   # e.g. "169.254.169.254"
-    port: int | None = None      # destination TCP/UDP port
+    cidr: str | None = None  # e.g. "192.168.1.0/24"
+    address: str | None = None  # e.g. "169.254.169.254"
+    port: int | None = None  # destination TCP/UDP port
 
 
 class NftablesPolicy:
@@ -105,29 +110,39 @@ class NftablesPolicy:
         lines.append(f"flush table {_FAMILY} {self._table}")
         lines.append(f"table {_FAMILY} {self._table} {{")
         lines.append("")
+        # The input chain closes the host-bound path.  Traffic from the
+        # engagement bridge that is addressed to the host never reaches the
+        # forward hook, so it needs its own rule: host services, the bridge
+        # gateway address, Docker's embedded DNS and the metadata address are
+        # all reachable there.
+        lines.append("    chain input {")
+        lines.append("        type filter hook input priority -10; policy accept;")
+        lines.append("")
+        lines.append("        # Host-bound traffic from the engagement bridge.")
+        lines.append(f'        iifname "{self.bridge}" drop comment "host-bound"')
+        lines.append("    }")
+        lines.append("")
         lines.append("    chain forward {")
         lines.append("        type filter hook forward priority 0; policy drop;")
         lines.append("")
 
         # 1. Non-engagement traffic bypass (never drop unrelated host flows).
         lines.append("        # Non-engagement traffic bypass.")
-        lines.append(
-            f'        iifname != "{self.bridge}" oifname != "{self.bridge}" accept'
-        )
+        lines.append(f'        iifname != "{self.bridge}" oifname != "{self.bridge}" accept')
         lines.append("")
 
-        # 2. Always permit established / related packets (stateful).
-        lines.append("        # Allow established/related connections.")
-        lines.append(
-            "        ct state established,related accept"
-        )
+        # 2. Allow reply traffic that returns to the engagement bridge.  The
+        #    rule is scoped to the outgoing interface: a blanket "established"
+        #    accept would keep a flow alive to a destination that the scope
+        #    has just revoked.
+        lines.append("        # Reply traffic back to the engagement bridge.")
+        lines.append(f'        ct state established,related oifname "{self.bridge}" accept')
         lines.append("")
 
         # 3. Inter-container: same-bridge traffic is always allowed.
         lines.append("        # Same-engagement inter-container traffic.")
         lines.append(
-            f'        iifname "{self.bridge}" oifname "{self.bridge}" accept'
-            ' comment "same-bridge"'
+            f'        iifname "{self.bridge}" oifname "{self.bridge}" accept comment "same-bridge"'
         )
         lines.append("")
 
@@ -137,9 +152,9 @@ class NftablesPolicy:
             addr_type = "daddr"
             if ipaddress.ip_network(cidr, strict=False).version == 4:
                 addr_type = "ip daddr"
-            lines.append(f"        {addr_type} {cidr} drop comment \"protected\"")
+            lines.append(f'        {addr_type} {cidr} drop comment "protected"')
         for cidr in _ALWAYS_DROP_V6:
-            lines.append(f"        ip6 daddr {cidr} drop comment \"protected\"")
+            lines.append(f'        ip6 daddr {cidr} drop comment "protected"')
         lines.append("")
 
         # 4. Explicit exclusions from scope (drop before allowlist).
@@ -154,9 +169,7 @@ class NftablesPolicy:
         if self.scope.allowed:
             lines.append("        # Scope allowlist — accept.")
             for entry in self.scope.allowed:
-                rule_lines = self._entry_to_accept_lines(
-                    entry, self.scope.allowed_ports
-                )
+                rule_lines = self._entry_to_accept_lines(entry, self.scope.allowed_ports)
                 lines.extend(f"        {r}" for r in rule_lines)
             lines.append("")
 
@@ -183,8 +196,42 @@ class NftablesPolicy:
         )
         if not result.ok:
             raise RuntimeFailure(
-                f"nft policy apply failed (exit {result.returncode}):\n"
+                f"nft policy apply failed (exit {result.returncode}):\n{result.stderr.strip()}"
+            )
+
+    def verify(self, runner: CommandRunner) -> None:
+        """Read the table back and check that the policy is in force.
+
+        ``apply`` only proves that nft accepted the ruleset.  A table that was
+        created but left empty, or whose chains do not default to ``drop``,
+        would silently allow everything, so the applied state is verified
+        before the engagement continues.
+
+        Raises :class:`~haibox.errors.RuntimeFailure` when the policy is not
+        in force.
+        """
+
+        result = runner.run(
+            ["nft", "list", "table", _FAMILY, self._table],
+            timeout=10,
+        )
+        if not result.ok:
+            raise RuntimeFailure(
+                f"nft policy verification failed: the table {self._table!r} "
+                f"is not loaded (exit {result.returncode}):\n"
                 f"{result.stderr.strip()}"
+            )
+        listing = result.stdout
+        problems: list[str] = []
+        if "hook forward" not in listing or "policy drop" not in listing:
+            problems.append("the forward chain does not default to drop")
+        if "hook input" not in listing:
+            problems.append("the input chain is missing")
+        if f'iifname "{self.bridge}"' not in listing:
+            problems.append(f"the bridge {self.bridge!r} is not covered")
+        if problems:
+            raise RuntimeFailure(
+                f"nft policy verification failed for {self._table!r}: " + "; ".join(problems)
             )
 
     def remove(self, runner: CommandRunner) -> None:
@@ -201,8 +248,7 @@ class NftablesPolicy:
             stderr = result.stderr.lower()
             if "no such" not in stderr and "not found" not in stderr:
                 raise RuntimeFailure(
-                    f"nft policy remove failed (exit {result.returncode}):\n"
-                    f"{result.stderr.strip()}"
+                    f"nft policy remove failed (exit {result.returncode}):\n{result.stderr.strip()}"
                 )
 
     # --------------------------------------------------------------- helpers
@@ -213,31 +259,21 @@ class NftablesPolicy:
 
         Only IP addresses and CIDRs are supported at the network layer;
         hostnames are ignored (they must be resolved at advisory layer).
-        Returns ``("skip", "")`` for non-IP entries.
+        Returns ``("skip", "")`` for non-IP entries.  The classification is
+        shared with the gateway policy through
+        :mod:`haibox.policy.scope_rules`, so the two cannot drift.
         """
-        value = entry.strip()
-        # Try CIDR first.
-        if "/" in value:
-            try:
-                net = ipaddress.ip_network(value, strict=False)
-                family = "ip" if net.version == 4 else "ip6"
-                return family, str(net)
-            except ValueError:
-                return "skip", ""
-        # Try bare address.
-        try:
-            addr = ipaddress.ip_address(value)
-            family = "ip" if addr.version == 4 else "ip6"
-            return family, str(addr)
-        except ValueError:
+        rule = classify_entry(entry)
+        if rule is None:
             return "skip", ""
+        return rule.family, rule.value
 
     @classmethod
     def _entry_to_drop_lines(cls, entry: str) -> list[str]:
         family, addr = cls._parse_entry(entry)
         if family == "skip":
             return [f"# (hostname exclusion not enforced at L4: {entry!r})"]
-        return [f"{family} daddr {addr} drop comment \"excluded\""]
+        return [f'{family} daddr {addr} drop comment "excluded"']
 
     @classmethod
     def _entry_to_accept_lines(cls, entry: str, allowed_ports: list[int]) -> list[str]:
@@ -245,16 +281,14 @@ class NftablesPolicy:
         if family == "skip":
             return [f"# (hostname allowlist not enforced at L4: {entry!r})"]
         if not allowed_ports:
-            return [f"{family} daddr {addr} accept comment \"allowed\""]
+            return [f'{family} daddr {addr} accept comment "allowed"']
         # Accept only the specified destination ports.
         lines: list[str] = []
         for port in allowed_ports:
             lines.append(
-                f"{family} daddr {addr} tcp dport {port} accept"
-                f" comment \"allowed:{port}/tcp\""
+                f'{family} daddr {addr} tcp dport {port} accept comment "allowed:{port}/tcp"'
             )
             lines.append(
-                f"{family} daddr {addr} udp dport {port} accept"
-                f" comment \"allowed:{port}/udp\""
+                f'{family} daddr {addr} udp dport {port} accept comment "allowed:{port}/udp"'
             )
         return lines
