@@ -123,10 +123,12 @@ class FakeRuntime:
         self._record("apply_policy", scope, bridge, engagement_id)
         self.policies[engagement_id] = scope
 
-    def verify_policy(self, engagement_id: str, bridge: str) -> None:
-        self._record("verify_policy", engagement_id, bridge)
+    def verify_policy(self, scope: Scope, bridge: str, engagement_id: str) -> None:
+        self._record("verify_policy", scope, bridge, engagement_id)
         if engagement_id not in self.policies:
             raise ContainerError(f"no policy for engagement: {engagement_id}")
+        if self.policies[engagement_id] != scope:
+            raise ContainerError(f"policy for engagement {engagement_id} does not match the scope")
 
     def remove_policy(self, engagement_id: str) -> None:
         self._record("remove_policy", engagement_id)

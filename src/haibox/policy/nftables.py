@@ -6,11 +6,16 @@ and *before* any runner container is started.  Applying the policy again
 flushes and replaces the existing rules, so a restart cannot accumulate
 duplicate rules.  Teardown removes the table so host rules remain clean.
 
-Design principles (ADR-0003, ADR-0010, ADR-0011):
-- Fail-closed: if ``apply()`` fails the caller must abort the engagement.
-- Verified: ``apply()`` is followed by ``verify()``, so a table that did not
-  load, or that lost its drop policies, cannot pass as "applied".
-- Exclusions win over the allowlist (same as the advisory ScopeMatcher).
+Design principles (ADR-0003, ADR-0010, ADR-0011, ADR-0012):
+- Fail closed.  A scope entry the network layer cannot express (a host name)
+  raises instead of emitting a comment that reads like policy but enforces
+  nothing, and ``apply()`` failing aborts the engagement.
+- Verified structurally.  ``apply()`` is followed by ``verify()``, which parses
+  the listing back and checks each chain block.  A lost rule, a chain whose
+  policy is not ``drop``, an allowlist that names another address, or missing
+  protected drops are failures, not warnings.
+- Exclusions win over the allowlist (same as the advisory ScopeMatcher) and are
+  emitted before it.
 - Cloud-metadata (169.254.169.254), loopback, and link-local addresses are
   always dropped regardless of scope content.
 - Same-bridge inter-container traffic is always permitted (runners in the
@@ -18,6 +23,10 @@ Design principles (ADR-0003, ADR-0010, ADR-0011):
 - Host-bound traffic from the engagement bridge is dropped: it never reaches
   the forward hook, so it has its own rule in the input chain.
 - All other traffic is dropped by the chain's default policy.
+
+The generated rules mirror :class:`haibox.scope.ScopeMatcher` exactly, including
+per-entry ports: an entry that names a port is accepted on that port only, and
+an entry whose port the scope's port allow-list excludes is never accepted.
 """
 
 from __future__ import annotations
@@ -26,9 +35,9 @@ import ipaddress
 import re
 from dataclasses import dataclass
 
-from haibox.errors import RuntimeFailure
+from haibox.errors import RuntimeFailure, ScopeError
 from haibox.models import Scope
-from haibox.policy.scope_rules import classify_entry
+from haibox.policy.scope_rules import ScopeNetworkRules, network_rules
 from haibox.runtime.process import CommandRunner
 
 _BRIDGE_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,15}$")
@@ -49,21 +58,446 @@ _MAX_ID_LEN = 48
 # nftables table family.
 _FAMILY = "inet"
 
+# Transport protocols a scope port applies to.  A port only means something for
+# a protocol that has one; every other protocol is matched by address alone.
+_PORT_PROTOS: tuple[str, ...] = ("tcp", "udp")
+
+# The nft expression that selects traffic *without* a transport port for the
+# two port protocols above, i.e. ICMP and every other IP protocol.  The
+# advisory matcher treats such a target as port-less, and a port-specific
+# exclusion covers a port-less target, so the policy needs the same rule shape.
+_PORTLESS_MATCH = "meta l4proto != tcp meta l4proto != udp"
+
+# Verdicts nft can print as the last token of a rule.
+_VERDICTS = frozenset({"accept", "drop", "reject", "return", "continue"})
+
+_COMMENT_RE = re.compile(r'\scomment\s+"(?:[^"\\]|\\.)*"')
+_TOKEN_RE = re.compile(r'"[^"]*"|\S+')
+_TABLE_RE = re.compile(r"^table\s+(\S+)\s+(\S+)\s*\{$")
+_CHAIN_RE = re.compile(r"^chain\s+(\S+)\s*\{$")
+_DECL_RE = re.compile(
+    r"^type\s+\S+\s+hook\s+(?P<hook>\S+)\s+priority\s+(?P<priority>.+?)\s*;"
+    r"\s*policy\s+(?P<policy>\S+?)\s*;?\s*$"
+)
+
+# Chains the generator creates.  A listing that adds another one is not the
+# policy that was applied.
+_EXPECTED_CHAINS = ("input", "forward")
+
 
 @dataclass(frozen=True)
 class PolicyRule:
-    """One compiled nftables verdict line (without trailing newline)."""
+    """One compiled nftables rule, independent of its text form.
+
+    ``port`` is set only together with ``proto``.  ``portless`` marks the
+    matching rule for traffic that carries no transport port (ICMP and every
+    other IP protocol), which only a port-specific exclusion needs.
+    """
 
     verdict: str  # "accept" or "drop"
     comment: str
-    # At most one of the following is set.
-    cidr: str | None = None  # e.g. "192.168.1.0/24"
-    address: str | None = None  # e.g. "169.254.169.254"
-    port: int | None = None  # destination TCP/UDP port
+    family: str  # "ip" or "ip6"
+    address: str  # an address or a CIDR, in canonical form
+    proto: str | None = None
+    port: int | None = None
+    portless: bool = False
+
+    def render(self) -> str:
+        """Return the nft rule line (without leading indentation)."""
+
+        if self.portless:
+            body = f"{self.family} daddr {self.address} {_PORTLESS_MATCH}"
+        elif self.port is not None:
+            body = f"{self.family} daddr {self.address} {self.proto} dport {self.port}"
+        else:
+            body = f"{self.family} daddr {self.address}"
+        return f'{body} {self.verdict} comment "{self.comment}"'
+
+
+@dataclass(frozen=True)
+class _ListedRule:
+    """One rule parsed back from ``nft list table`` output."""
+
+    raw: str
+    verdict: str = ""
+    family: str | None = None
+    daddr: str | None = None
+    proto: str | None = None
+    dport: int | None = None
+    portless: bool = False
+    iifname: str | None = None
+    iifname_negated: bool = False
+    oifname: str | None = None
+    oifname_negated: bool = False
+    established: bool = False
+    extra: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ParsedChain:
+    """One chain parsed back from ``nft list table`` output."""
+
+    name: str
+    hook: str | None = None
+    priority: int | None = None
+    priority_text: str | None = None
+    policy: str | None = None
+    rules: tuple[_ListedRule, ...] = ()
+
+
+# ---------------------------------------------------------------------------
+# Rule compilation
+# ---------------------------------------------------------------------------
+
+
+def _normalise_address(value: str) -> str:
+    """Canonicalise an address or CIDR so two spellings compare equal."""
+
+    try:
+        return str(ipaddress.ip_network(value, strict=False))
+    except ValueError:
+        return value
+
+
+def _rule_key(rule: PolicyRule) -> tuple[object, ...]:
+    """The comparison key for a compiled rule (a comment is not policy)."""
+
+    return (
+        rule.family,
+        _normalise_address(rule.address),
+        rule.proto,
+        rule.port,
+        rule.portless,
+        rule.verdict,
+    )
+
+
+def _listed_key(rule: _ListedRule) -> tuple[object, ...]:
+    return (
+        rule.family,
+        None if rule.daddr is None else _normalise_address(rule.daddr),
+        rule.proto,
+        rule.dport,
+        rule.portless,
+        rule.verdict,
+    )
+
+
+def _protected_rules() -> tuple[PolicyRule, ...]:
+    """Addresses that are dropped whatever the scope says."""
+
+    rules = [
+        PolicyRule(verdict="drop", comment="protected", family="ip", address=cidr)
+        for cidr in _ALWAYS_DROP_V4
+    ]
+    rules.extend(
+        PolicyRule(verdict="drop", comment="protected", family="ip6", address=cidr)
+        for cidr in _ALWAYS_DROP_V6
+    )
+    return tuple(rules)
+
+
+def _rule_target(rule: PolicyRule) -> str:
+    """A human-readable target for a rule, used in verification messages."""
+
+    if rule.port is not None:
+        return f"{rule.address}:{rule.port}"
+    return rule.address
+
+
+def _exclusion_rules(network: ScopeNetworkRules) -> tuple[PolicyRule, ...]:
+    """Compile scope exclusions, mirroring ``ScopeMatcher._exclusion_matches``.
+
+    An exclusion without a port drops the whole address.  An exclusion *with* a
+    port drops that port on the port protocols and also covers a port-less
+    target, which is what the advisory matcher decides — so the network layer is
+    never more permissive than the matcher it is supposed to enforce.
+    """
+
+    rules: list[PolicyRule] = []
+    for entry in network.excluded:
+        if entry.port is None:
+            rules.append(
+                PolicyRule(
+                    verdict="drop",
+                    comment="excluded",
+                    family=entry.family,
+                    address=entry.value,
+                )
+            )
+            continue
+        for proto in _PORT_PROTOS:
+            rules.append(
+                PolicyRule(
+                    verdict="drop",
+                    comment=f"excluded:{entry.port}/{proto}",
+                    family=entry.family,
+                    address=entry.value,
+                    proto=proto,
+                    port=entry.port,
+                )
+            )
+        rules.append(
+            PolicyRule(
+                verdict="drop",
+                comment=f"excluded:{entry.port}/portless",
+                family=entry.family,
+                address=entry.value,
+                portless=True,
+            )
+        )
+    return tuple(rules)
+
+
+def _accept_rules(network: ScopeNetworkRules) -> tuple[PolicyRule, ...]:
+    """Compile the scope allowlist, mirroring ``ScopeMatcher._rule_matches``.
+
+    - an entry with an explicit port is accepted on that port only, and only
+      when the scope's port allow-list is empty or contains that port — the
+      matcher can never allow it otherwise, so nothing is emitted;
+    - an entry without a port is accepted on the allowed ports when the scope
+      defines a port allow-list, and on every port otherwise.
+    """
+
+    allowed_ports = sorted(set(network.allowed_ports))
+    rules: list[PolicyRule] = []
+    seen: set[tuple[object, ...]] = set()
+    for entry in network.allowed:
+        if entry.port is not None:
+            ports: tuple[int | None, ...] = (
+                (entry.port,) if not allowed_ports or entry.port in allowed_ports else ()
+            )
+        elif allowed_ports:
+            ports = tuple(allowed_ports)
+        else:
+            ports = (None,)
+        compiled: list[PolicyRule] = []
+        for port in ports:
+            if port is None:
+                compiled.append(
+                    PolicyRule(
+                        verdict="accept",
+                        comment="allowed",
+                        family=entry.family,
+                        address=entry.value,
+                    )
+                )
+            else:
+                compiled.extend(
+                    PolicyRule(
+                        verdict="accept",
+                        comment=f"allowed:{port}/{proto}",
+                        family=entry.family,
+                        address=entry.value,
+                        proto=proto,
+                        port=port,
+                    )
+                    for proto in _PORT_PROTOS
+                )
+        for rule in compiled:
+            key = _rule_key(rule)
+            if key in seen:
+                continue
+            seen.add(key)
+            rules.append(rule)
+    return tuple(rules)
+
+
+# ---------------------------------------------------------------------------
+# Listing parsing
+# ---------------------------------------------------------------------------
+
+
+def _unquote(token: str) -> str:
+    if len(token) >= 2 and token.startswith('"') and token.endswith('"'):
+        return token[1:-1]
+    return token
+
+
+def _strip_comment(text: str) -> str:
+    """Drop the trailing ``comment "..."`` clause so it cannot satisfy a check."""
+
+    match = _COMMENT_RE.search(text)
+    if match is None:
+        return text.strip()
+    return text[: match.start()].strip()
+
+
+def _parse_rule_text(text: str) -> _ListedRule:
+    """Parse one rule line into its match terms and verdict.
+
+    The ``comment`` clause is removed first: a string that merely looks like a
+    rule must never satisfy a verification check.
+    """
+
+    body = _strip_comment(text)
+    tokens = _TOKEN_RE.findall(body)
+    family: str | None = None
+    daddr: str | None = None
+    proto: str | None = None
+    dport: int | None = None
+    iifname: str | None = None
+    iifname_negated = False
+    oifname: str | None = None
+    oifname_negated = False
+    established = False
+    excluded_protos: set[str] = set()
+    verdict = ""
+    extra: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        rest = tokens[index + 1 :]
+        if token in ("ip", "ip6") and rest[:1] == ["daddr"] and len(rest) >= 2:
+            family = token
+            daddr = _unquote(rest[1])
+            index += 3
+            continue
+        if (
+            token in _PORT_PROTOS
+            and rest[:1] == ["dport"]
+            and len(rest) >= 2
+            and rest[1].isdigit()
+        ):
+            proto = token
+            dport = int(rest[1])
+            index += 3
+            continue
+        if token == "meta" and rest[:2] == ["l4proto", "!="] and len(rest) >= 3:
+            excluded_protos.add(rest[2])
+            index += 4
+            continue
+        if token in ("iifname", "oifname"):
+            negated = rest[:1] == ["!="]
+            value_offset = 1 if negated else 0
+            if len(rest) > value_offset:
+                value = _unquote(rest[value_offset])
+                if token == "iifname":
+                    iifname, iifname_negated = value, negated
+                else:
+                    oifname, oifname_negated = value, negated
+                index += value_offset + 2
+                continue
+        if token == "ct" and rest[:1] == ["state"] and len(rest) >= 2:
+            states = set(rest[1].split(","))
+            if "established" in states:
+                established = True
+                index += 3
+                continue
+        if token in _VERDICTS and index == len(tokens) - 1:
+            verdict = token
+            index += 1
+            continue
+        extra.append(token)
+        index += 1
+    return _ListedRule(
+        raw=body,
+        verdict=verdict,
+        family=family,
+        daddr=daddr,
+        proto=proto,
+        dport=dport,
+        portless=excluded_protos == set(_PORT_PROTOS),
+        iifname=iifname,
+        iifname_negated=iifname_negated,
+        oifname=oifname,
+        oifname_negated=oifname_negated,
+        established=established,
+        extra=tuple(extra),
+    )
+
+
+def _parse_priority(text: str) -> int | None:
+    """Parse the priority expression nft prints back.
+
+    nft canonicalises ``priority 0`` as ``priority filter`` and
+    ``priority -10`` as ``priority filter - 10``; both must read as integers so
+    the check does not depend on which spelling the kernel echoed.
+    """
+
+    value = text.replace(" ", "")
+    if value == "filter":
+        return 0
+    relative = re.fullmatch(r"filter([+-]\d+)", value)
+    if relative is not None:
+        return int(relative.group(1))
+    if re.fullmatch(r"[+-]?\d+", value):
+        return int(value)
+    return None
+
+
+def _parse_listing(listing: str) -> tuple[str | None, dict[str, _ParsedChain]]:
+    """Split a ``nft list table`` listing into per-chain blocks."""
+
+    table: str | None = None
+    chains: dict[str, _ParsedChain] = {}
+    depth = 0
+    current: str | None = None
+    hook: str | None = None
+    priority: int | None = None
+    priority_text: str | None = None
+    policy: str | None = None
+    rules: list[_ListedRule] = []
+
+    def close_chain() -> None:
+        nonlocal current, hook, priority, priority_text, policy, rules
+        if current is None:
+            return
+        chains[current] = _ParsedChain(
+            name=current,
+            hook=hook,
+            priority=priority,
+            priority_text=priority_text,
+            policy=policy,
+            rules=tuple(rules),
+        )
+        current, hook, priority, priority_text, policy, rules = (
+            None,
+            None,
+            None,
+            None,
+            None,
+            [],
+        )
+
+    for raw_line in listing.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.endswith("{"):
+            depth += 1
+            if depth == 1:
+                match = _TABLE_RE.match(line)
+                if match is not None:
+                    table = f"{match.group(1)} {match.group(2)}"
+            elif depth == 2:
+                match = _CHAIN_RE.match(line)
+                if match is not None:
+                    current = match.group(1)
+            continue
+        if line == "}":
+            depth -= 1
+            if depth == 1:
+                close_chain()
+            continue
+        if depth != 2 or current is None:
+            # A table-level statement, or the body of a nested block.
+            continue
+        if line.startswith("type ") and hook is None:
+            match = _DECL_RE.match(line)
+            if match is not None:
+                hook = match.group("hook")
+                priority_text = match.group("priority").strip()
+                priority = _parse_priority(priority_text)
+                policy = match.group("policy")
+            continue
+        rules.append(_parse_rule_text(line))
+    close_chain()
+    return table, chains
 
 
 class NftablesPolicy:
-    """Generate and apply an nftables rule-set for one engagement.
+    """Generate, apply and verify an nftables rule-set for one engagement.
 
     Parameters
     ----------
@@ -96,8 +530,25 @@ class NftablesPolicy:
         """The full nftables table name (without family prefix)."""
         return self._table
 
+    def network_rules(self) -> ScopeNetworkRules:
+        """The enforceable view of the scope, refusing unenforceable entries.
+
+        ``reject_hostnames`` is always on: a name cannot be enforced at the
+        network layer, and silently enforcing only the address part of a scope
+        would authorize less — or, read from the operator's side, more — than
+        the scope file says.
+        """
+
+        return network_rules(self.scope, reject_hostnames=True)
+
     def generate_ruleset(self) -> str:
-        """Return a complete nftables ruleset string suitable for ``nft -f -``."""
+        """Return a complete nftables ruleset string suitable for ``nft -f -``.
+
+        Raises :class:`~haibox.errors.ScopeError` when the scope contains an
+        entry the network layer cannot enforce.
+        """
+
+        network = self.network_rules()
         lines: list[str] = []
 
         lines.append(f"# HAIBOX per-engagement policy — {self.engagement_id}")
@@ -146,35 +597,27 @@ class NftablesPolicy:
         )
         lines.append("")
 
-        # 3. Always drop protected address ranges (before allowlist).
+        # 4. Always drop protected address ranges (before the allowlist).
         lines.append("        # Protected ranges — always drop.")
-        for cidr in _ALWAYS_DROP_V4:
-            addr_type = "daddr"
-            if ipaddress.ip_network(cidr, strict=False).version == 4:
-                addr_type = "ip daddr"
-            lines.append(f'        {addr_type} {cidr} drop comment "protected"')
-        for cidr in _ALWAYS_DROP_V6:
-            lines.append(f'        ip6 daddr {cidr} drop comment "protected"')
+        lines.extend(f"        {rule.render()}" for rule in _protected_rules())
         lines.append("")
 
-        # 4. Explicit exclusions from scope (drop before allowlist).
-        if self.scope.excluded:
+        # 5. Explicit exclusions from scope (drop before the allowlist).
+        exclusions = _exclusion_rules(network)
+        if exclusions:
             lines.append("        # Scope exclusions — drop.")
-            for entry in self.scope.excluded:
-                rule_lines = self._entry_to_drop_lines(entry)
-                lines.extend(f"        {r}" for r in rule_lines)
+            lines.extend(f"        {rule.render()}" for rule in exclusions)
             lines.append("")
 
-        # 5. Allowlist: scope.allowed × scope.allowed_ports → accept.
-        if self.scope.allowed:
+        # 6. Allowlist: scope.allowed × scope.allowed_ports → accept.
+        accepts = _accept_rules(network)
+        if accepts:
             lines.append("        # Scope allowlist — accept.")
-            for entry in self.scope.allowed:
-                rule_lines = self._entry_to_accept_lines(entry, self.scope.allowed_ports)
-                lines.extend(f"        {r}" for r in rule_lines)
+            lines.extend(f"        {rule.render()}" for rule in accepts)
             lines.append("")
 
-        # 6. Implicit default drop (from chain policy above); add an explicit
-        #    comment so the ruleset is self-documenting.
+        # 7. Implicit default drop (from the chain policy above); the comment
+        #    keeps the ruleset self-documenting.
         lines.append("        # Default: drop (chain policy).")
         lines.append("    }")
         lines.append("}")
@@ -203,9 +646,10 @@ class NftablesPolicy:
         """Read the table back and check that the policy is in force.
 
         ``apply`` only proves that nft accepted the ruleset.  A table that was
-        created but left empty, or whose chains do not default to ``drop``,
-        would silently allow everything, so the applied state is verified
-        before the engagement continues.
+        created but left empty, whose chains do not default to ``drop``, whose
+        allowlist names a different address, or whose protected drops are
+        missing would silently allow traffic the scope forbids, so the applied
+        state is read back and checked before the engagement continues.
 
         Raises :class:`~haibox.errors.RuntimeFailure` when the policy is not
         in force.
@@ -217,21 +661,26 @@ class NftablesPolicy:
         )
         if not result.ok:
             raise RuntimeFailure(
-                f"nft policy verification failed: the table {self._table!r} "
+                f"nft policy verification failed: the table {_FAMILY} {self._table!r} "
                 f"is not loaded (exit {result.returncode}):\n"
                 f"{result.stderr.strip()}"
             )
-        listing = result.stdout
-        problems: list[str] = []
-        if "hook forward" not in listing or "policy drop" not in listing:
-            problems.append("the forward chain does not default to drop")
-        if "hook input" not in listing:
-            problems.append("the input chain is missing")
-        if f'iifname "{self.bridge}"' not in listing:
-            problems.append(f"the bridge {self.bridge!r} is not covered")
+        self.verify_listing(result.stdout)
+
+    def verify_listing(self, listing: str) -> None:
+        """Check a ``nft list table`` listing against the expected policy.
+
+        A pure function of the listing text, so it is unit-testable without
+        root.  Every check is made against a parsed chain block, and the
+        ``comment "..."`` clause is stripped from each rule first, so a
+        rule-shaped string inside a comment cannot satisfy a check.
+        """
+
+        problems = self._listing_problems(listing)
         if problems:
             raise RuntimeFailure(
-                f"nft policy verification failed for {self._table!r}: " + "; ".join(problems)
+                f"nft policy verification failed for table {_FAMILY} {self._table} "
+                f"(bridge {self.bridge!r}): " + "; ".join(problems)
             )
 
     def remove(self, runner: CommandRunner) -> None:
@@ -253,42 +702,169 @@ class NftablesPolicy:
 
     # --------------------------------------------------------------- helpers
 
-    @staticmethod
-    def _parse_entry(entry: str) -> tuple[str, str]:
-        """Return ``(family, nft_address)`` for a scope entry.
+    def _structural_accept(self, rule: _ListedRule) -> str | None:
+        """Classify one of the three non-scope accept rules, if it is one."""
 
-        Only IP addresses and CIDRs are supported at the network layer;
-        hostnames are ignored (they must be resolved at advisory layer).
-        Returns ``("skip", "")`` for non-IP entries.  The classification is
-        shared with the gateway policy through
-        :mod:`haibox.policy.scope_rules`, so the two cannot drift.
-        """
-        rule = classify_entry(entry)
-        if rule is None:
-            return "skip", ""
-        return rule.family, rule.value
+        if rule.verdict != "accept" or rule.daddr is not None or rule.dport is not None:
+            return None
+        if (
+            rule.iifname_negated
+            and rule.iifname == self.bridge
+            and rule.oifname_negated
+            and rule.oifname == self.bridge
+        ):
+            return "bypass"
+        if rule.established and rule.oifname == self.bridge and not rule.oifname_negated:
+            return "reply"
+        if (
+            rule.iifname == self.bridge
+            and not rule.iifname_negated
+            and rule.oifname == self.bridge
+            and not rule.oifname_negated
+            and not rule.established
+        ):
+            return "same-bridge"
+        return None
 
-    @classmethod
-    def _entry_to_drop_lines(cls, entry: str) -> list[str]:
-        family, addr = cls._parse_entry(entry)
-        if family == "skip":
-            return [f"# (hostname exclusion not enforced at L4: {entry!r})"]
-        return [f'{family} daddr {addr} drop comment "excluded"']
-
-    @classmethod
-    def _entry_to_accept_lines(cls, entry: str, allowed_ports: list[int]) -> list[str]:
-        family, addr = cls._parse_entry(entry)
-        if family == "skip":
-            return [f"# (hostname allowlist not enforced at L4: {entry!r})"]
-        if not allowed_ports:
-            return [f'{family} daddr {addr} accept comment "allowed"']
-        # Accept only the specified destination ports.
-        lines: list[str] = []
-        for port in allowed_ports:
-            lines.append(
-                f'{family} daddr {addr} tcp dport {port} accept comment "allowed:{port}/tcp"'
+    def _listing_problems(self, listing: str) -> list[str]:
+        problems: list[str] = []
+        expected_table = f"{_FAMILY} {self._table}"
+        table, chains = _parse_listing(listing)
+        if table != expected_table:
+            problems.append(
+                f"the listing does not describe table {expected_table!r} (got {table!r})"
             )
-            lines.append(
-                f'{family} daddr {addr} udp dport {port} accept comment "allowed:{port}/udp"'
+            return problems
+
+        unexpected = sorted(set(chains) - set(_EXPECTED_CHAINS))
+        if unexpected:
+            problems.append(f"unexpected chain(s) in the engagement table: {', '.join(unexpected)}")
+
+        input_chain = chains.get("input")
+        if input_chain is None:
+            problems.append("the input chain is missing")
+        else:
+            problems.extend(
+                self._chain_shape_problems(
+                    input_chain, hook="input", priority=-10, policy="accept"
+                )
             )
-        return lines
+            if not any(
+                rule.verdict == "drop"
+                and rule.iifname == self.bridge
+                and not rule.iifname_negated
+                for rule in input_chain.rules
+            ):
+                problems.append(
+                    f"the bridge {self.bridge!r} is not covered by a drop rule in the input chain"
+                )
+
+        forward = chains.get("forward")
+        if forward is None:
+            problems.append("the forward chain is missing")
+            return problems
+        problems.extend(
+            self._chain_shape_problems(forward, hook="forward", priority=0, policy="drop")
+        )
+
+        rules = forward.rules
+        keys = {_listed_key(rule) for rule in rules}
+
+        protected = _protected_rules()
+        for rule in protected:
+            if _rule_key(rule) not in keys:
+                problems.append(f"the protected range {rule.address!r} is not dropped")
+
+        try:
+            network = self.network_rules()
+        except ScopeError as exc:
+            problems.append(f"the scope cannot be verified at the network layer: {exc}")
+            return problems
+
+        exclusions = _exclusion_rules(network)
+        exclusion_keys = {_rule_key(rule) for rule in exclusions}
+        for rule in exclusions:
+            if _rule_key(rule) not in keys:
+                problems.append(f"the exclusion {_rule_target(rule)!r} is not dropped")
+
+        accepts = _accept_rules(network)
+        accept_keys = {_rule_key(rule) for rule in accepts}
+        for rule in accepts:
+            if _rule_key(rule) not in keys:
+                if rule.port is None:
+                    problems.append(f"the scope entry {rule.address!r} is not accepted")
+                else:
+                    problems.append(
+                        f"the scope entry {rule.address!r} is not accepted on "
+                        f"{rule.port}/{rule.proto}"
+                    )
+
+        structural = {
+            kind
+            for kind in (self._structural_accept(rule) for rule in rules)
+            if kind is not None
+        }
+        for kind, message in (
+            ("bypass", "the non-engagement bypass rule is missing"),
+            ("reply", "the reply rule for the engagement bridge is missing"),
+            ("same-bridge", "the same-bridge accept rule is missing"),
+        ):
+            if kind not in structural:
+                problems.append(message)
+
+        # An accept rule the scope does not authorize is as bad as a missing
+        # one: it makes the applied policy wider than the scope file.
+        for listed in rules:
+            if listed.verdict != "accept":
+                continue
+            if self._structural_accept(listed) is not None:
+                continue
+            if _listed_key(listed) in accept_keys:
+                continue
+            problems.append(f"unexpected accept rule: {listed.raw!r}")
+
+        # Exclusions and protected ranges must be evaluated before the
+        # allowlist, otherwise an excluded address in a wider allowed CIDR is
+        # accepted by the rule that comes first.
+        protected_keys = {_rule_key(rule) for rule in protected}
+        drop_positions = [
+            index
+            for index, listed in enumerate(rules)
+            if listed.verdict == "drop"
+            and _listed_key(listed) in (exclusion_keys | protected_keys)
+        ]
+        accept_positions = [
+            index
+            for index, listed in enumerate(rules)
+            if listed.verdict == "accept" and _listed_key(listed) in accept_keys
+        ]
+        if drop_positions and accept_positions and max(drop_positions) > min(accept_positions):
+            problems.append(
+                "the protected ranges and scope exclusions do not precede the allowlist accepts"
+            )
+
+        return problems
+
+    def _chain_shape_problems(
+        self, chain: _ParsedChain, *, hook: str, priority: int, policy: str
+    ) -> list[str]:
+        problems: list[str] = []
+        if chain.hook != hook:
+            problems.append(
+                f"the {chain.name} chain has hook {chain.hook!r}, expected {hook!r}"
+            )
+        if chain.priority != priority:
+            problems.append(
+                f"the {chain.name} chain has priority {chain.priority_text!r}, "
+                f"expected {priority}"
+            )
+        if chain.policy != policy:
+            if chain.name == "forward":
+                problems.append(
+                    f"the forward chain does not default to drop (policy {chain.policy!r})"
+                )
+            else:
+                problems.append(
+                    f"the {chain.name} chain has policy {chain.policy!r}, expected {policy!r}"
+                )
+        return problems

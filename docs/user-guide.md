@@ -440,9 +440,12 @@ the same engagement network still works.
 builds on the isolated shape and adds a per-engagement nftables table
 (`inet haibox-<id>`) whose `input` chain drops host-bound traffic from the
 engagement bridge and whose `forward` chain carries the scope allowlist with a
-`drop` default. A scoped runner is refused unless that policy is applied and
-read back successfully, and a scope containing hostnames is refused rather than
-partly enforced.
+`drop` default. The allowlist is compiled the way the scope matcher decides it,
+ports included: an entry that names a port is accepted on that port only, and a
+port the scope port allow-list excludes produces no accept at all, so the
+network layer is never wider than the matcher. A scoped runner is refused unless
+that policy is applied and read back successfully, and a scope containing
+hostnames is refused at creation time rather than partly enforced.
 
 Two limits matter before you use it:
 
@@ -450,19 +453,22 @@ Two limits matter before you use it:
   route, so it cannot reach an authorized external target either. `scoped` is
   strictly more restrictive than the scope file, never less. If you need
   external targets, `scoped` is not the supported path yet.
-- **The policy is not yet verified on a real endpoint.** `nft` requires root,
-  so the recorded evidence is unit-level with a scripted runner. Negative
-  integration tests — proving an out-of-scope connection is dropped even when
-  the tool ignores the scope file — are open M2 work, and they need a
-  root-capable Docker host. See ADR-0012.
+- **The policy is not yet verified on a real Docker endpoint.** The generated
+  rulesets have been loaded in a real kernel with `unshare -rn nft -f` and read
+  back, and the host-bound block has been demonstrated at packet level inside
+  `unshare -rmn`; neither touches Docker. Negative integration tests — proving an
+  out-of-scope connection is dropped even when the tool ignores the scope file,
+  and that Docker's own `FORWARD` rules cannot accept what this table drops —
+  are open M2 work and need a root-capable Docker host. See ADR-0012.
 
 ### What the scope file is not
 
 The scope file is a safety control, not a legal authorisation. Under the default
 `isolated` profile it does not enforce reachability at the network layer; the
 runner has no route, so a tool that ignores the file fails, but the scope is not
-what stops it. Under `scoped` the scope addresses and exclusions are compiled
-into the host policy, but that policy has only been verified at unit level and
+what stops it. Under `scoped` the scope addresses, exclusions and per-entry ports
+are compiled into the host policy, but that policy has only been exercised
+against a real kernel inside a private namespace, not against Docker, and
 `scoped` allows no external target at all.
 
 ---

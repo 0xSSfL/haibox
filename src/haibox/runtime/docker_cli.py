@@ -16,6 +16,7 @@ from typing import Any
 from haibox.errors import ContainerError, RuntimeFailure
 from haibox.models import DockerSettings, NetworkProfile, Scope
 from haibox.policy.nftables import NftablesPolicy
+from haibox.policy.scope_rules import network_rules
 from haibox.runtime.base import (
     ContainerInfo,
     ContainerStats,
@@ -431,10 +432,16 @@ class DockerCli:
         policy = NftablesPolicy(scope=scope, bridge=bridge, engagement_id=engagement_id)
         policy.apply(self.runner)
 
-    def verify_policy(self, engagement_id: str, bridge: str) -> None:
-        """Read the engagement table back and check that it is in force."""
+    def verify_policy(self, scope: Scope, bridge: str, engagement_id: str) -> None:
+        """Read the engagement table back and check that it is in force.
 
-        policy = NftablesPolicy(scope=Scope(), bridge=bridge, engagement_id=engagement_id)
+        The scope is required: verification checks that the applied allowlist
+        matches the scope, not merely that some table exists.  Passing an empty
+        scope here would either accept a policy that allows everything or
+        reject the allowlist rules the real scope produced.
+        """
+
+        policy = NftablesPolicy(scope=scope, bridge=bridge, engagement_id=engagement_id)
         policy.verify(self.runner)
 
     def remove_policy(self, engagement_id: str) -> None:
@@ -467,12 +474,17 @@ class DockerCli:
         network_profile: NetworkProfile = (
             "isolated" if spec.network_profile == "none" else spec.network_profile
         )
+        scoped_scope = (
+            self._scoped_scope(spec)
+            if network_profile == "scoped" and spec.network != "none"
+            else None
+        )
         # The network is created (or reused) first, because the enforcement
         # check needs to inspect it.  Creation itself validates the profile
         # shape, so a wrong existing network is refused either way.
         self.ensure_network(spec.network, engagement_id, network_profile)
-        if network_profile == "scoped" and spec.network != "none":
-            self._require_scoped_enforcement(spec, engagement_id)
+        if scoped_scope is not None:
+            self._require_scoped_enforcement(spec, engagement_id, scoped_scope)
         result = self._check(spec.to_create_args(), timeout=max(self.settings.timeout_seconds, 120))
         container_id = result.stdout.strip()
         try:
@@ -485,7 +497,24 @@ class DockerCli:
             raise
         return container_id
 
-    def _require_scoped_enforcement(self, spec: ContainerSpec, engagement_id: str) -> None:
+    @staticmethod
+    def _scoped_scope(spec: ContainerSpec) -> Scope:
+        """Load the scope and refuse one the network layer cannot enforce.
+
+        A host name is resolved at scan time, so an address-based policy cannot
+        enforce it.  Refusing here means a ``scoped`` engagement with a name in
+        its scope fails before a network, let alone a container, exists — the
+        operator never gets a runner that enforces nothing while the scope file
+        reads as fully authorized.
+        """
+
+        scope = load_scope(spec.scope_file)
+        network_rules(scope, reject_hostnames=True)
+        return scope
+
+    def _require_scoped_enforcement(
+        self, spec: ContainerSpec, engagement_id: str, scope: Scope
+    ) -> None:
         """Refuse to create a scoped runner unless the boundary is in force.
 
         A scoped runner has no default route, so the block is structural. These
@@ -508,9 +537,8 @@ class DockerCli:
                 "does not expose a bridge interface, so the nftables policy "
                 "cannot be applied"
             )
-        scope = load_scope(spec.scope_file)
         self.apply_policy(scope, bridge, engagement_id)
-        self.verify_policy(engagement_id, bridge)
+        self.verify_policy(scope, bridge, engagement_id)
 
     def create_vpn_gateway(self, spec: VpnGatewaySpec) -> str:
         if self.inspect_container_optional(spec.name) is not None:

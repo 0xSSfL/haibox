@@ -140,14 +140,17 @@ express "these authorized external targets, and nothing else".
 
 The `scoped` profile (ADR-0012) removes the runner's default route the same way
 and adds a per-engagement nftables table: out-of-scope addresses and host-bound
-traffic are dropped, and a scope containing hostnames is refused rather than
-partly enforced. Its limit is the opposite one — a `scoped` runner cannot reach
-its *authorized* external targets either, so `scoped` is strictly more
-restrictive than the scope file and provides no external egress. Enforcement on
-a real endpoint is also unverified: `nft` requires root, so only unit-level
-policy tests exist. Do not describe out-of-scope traffic as network-enforced on
-a real host until the negative integration tests run and Docker's own `FORWARD`
-rules are proven unable to accept what the engagement table drops.
+traffic are dropped, the allowlist mirrors `ScopeMatcher` (per-entry ports and
+the port allow-list included, so it is never wider than the matcher), and a
+scope containing hostnames is refused at creation time rather than partly
+enforced. Its limit is the opposite one — a `scoped` runner cannot reach its
+*authorized* external targets either, so `scoped` is strictly more restrictive
+than the scope file and provides no external egress. Enforcement on a real
+Docker endpoint is also unverified: real `nft` evidence comes from `unshare -rn`
+(ruleset load and read-back) and a packet-level probe in `unshare -rmn`, but
+neither touches Docker. Do not describe out-of-scope traffic as network-enforced
+on a real host until the negative integration tests run and Docker's own
+`FORWARD` rules are proven unable to accept what the engagement table drops.
 
 ### T4. DNS rebinding and name resolution
 

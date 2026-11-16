@@ -196,7 +196,7 @@ escape or a substitute for authorization**. The Docker host remains trusted.
 
 | Area | Current limitation |
 |---|---|
-| Scope | The matcher checks policy; it does not enforce target/port allowlists at the network layer under the default `isolated` profile. The opt-in `scoped` profile compiles the scope into a per-engagement nftables table and verifies it before a runner starts, but that policy has only been verified at unit level (`nft` needs root), so network-enforced scope is not yet proven on a real endpoint. See ADR-0012. |
+| Scope | The matcher checks policy; it does not enforce target/port allowlists at the network layer under the default `isolated` profile. The opt-in `scoped` profile compiles the scope — addresses, exclusions and per-entry ports — into a per-engagement nftables table matching what `ScopeMatcher` decides, and parses/verifies the read-back listing before a runner starts. That policy has been loaded in a real kernel and read back inside `unshare -rn` and probed at packet level in `unshare -rmn`, but never against a real Docker endpoint, so network-enforced scope is not yet proven on a real host. See ADR-0012. |
 | External targets | The default runner has no internet or external DNS access. `scoped` does not change that: it removes the runner's default route too, so it reaches no external target at all — including authorized ones. Controlled external egress is open work. |
 | VPN | Profile storage and gateway lifecycle code exist, but the gateway image has not been built. Runner routing and the kill switch are not implemented. |
 | AI | The restricted Docker broker and AI adapter are not implemented. Manual use does not require AI. |

@@ -302,15 +302,18 @@ While the runtime exists, these invariants hold:
 
   The `scoped` profile (ADR-0012) removes the runner's default route the same
   way and adds a per-engagement nftables table with an `input` chain that closes
-  the host-bound path, plus a `forward` chain that holds the scope allowlist. It
-  is applied and read back before a scoped runner is created, and a non-internal
-  or host-gateway scoped network is refused. Its limits, recorded in the ADR and
-  in `docs/verification-status.md`: **no external egress at all** (strictly more
+  the host-bound path, plus a `forward` chain that holds the scope allowlist. The
+  allowlist mirrors `ScopeMatcher`, including per-entry ports and the port
+  allow-list, so it is never wider than the advisory matcher; the listing is
+  parsed and verified per chain before a scoped runner is created, and a
+  non-internal or host-gateway scoped network is refused. A scope with a host
+  name is refused at creation time. Its limits, recorded in the ADR and in
+  `docs/verification-status.md`: **no external egress at all** (strictly more
   restrictive than the scope file, never less), no policy gateway container (a
-  container cannot be the Docker IPAM gateway), no negative integration test yet
-  because `nft` requires root, and Docker's own `FORWARD`/`MASQUERADE` rules for
-  the same bridge are not yet proven unable to accept what the engagement table
-  drops.
+  container cannot be the Docker IPAM gateway), no negative integration test
+  against a real Docker endpoint yet, and Docker's own `FORWARD`/`MASQUERADE`
+  rules for the same bridge are not yet proven unable to accept what the
+  engagement table drops.
 - **Docker is root-equivalent.** The operator in the `docker` group can control
   the daemon. On Fedora the host is therefore inside the trust boundary. The
   optional VM or a dedicated server is the mitigation for hostile targets.

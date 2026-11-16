@@ -1,10 +1,11 @@
 # ADR-0012: Scoped network enforcement — host boundary
 
-- Status: Accepted; implemented in M2. Enforcement is structural (no route off
-  the runner segment) plus a host-side policy the runner cannot start without.
-  Negative integration tests and a controlled egress path remain open (see
-  `docs/roadmap.md`).
-- Date: 2026-11-16
+- Status: Accepted; implemented in M2, with three defects found in review on
+  2026-11-17 fixed (see *Defects found in review*). Enforcement is structural (no
+  route off the runner segment) plus a host-side policy the runner cannot start
+  without. Negative integration tests against a real Docker endpoint and a
+  controlled egress path remain open (see `docs/roadmap.md`).
+- Date: 2026-11-16, revised 2026-11-17
 - Related: ADR-0003 (scope enforcement layers), ADR-0010 (scoped connectivity
   profile), ADR-0008 (engagement network isolation), ADR-0009 (removal of the
   legacy `internal` profile)
@@ -120,13 +121,26 @@ host bridge br-<id>  ──  inet haibox-<id>
 - **Empty scope permits no egress.** With no allowed entries nothing is accepted.
 - **Hostnames are rejected.** The network layer cannot enforce a name, and
   address pinning is not implemented, so a scope containing a name-based entry is
-  refused rather than silently enforced in part.
+  refused rather than silently enforced in part. This is enforced in the creation
+  path, not only in the generator: `DockerCli._scoped_scope()` calls
+  `network_rules(scope, reject_hostnames=True)` before the network is created, so
+  a name scope raises `ScopeError` and aborts with no network, no policy and no
+  container. The generator is fail-closed too — it raises rather than emitting a
+  comment where a rule belongs.
 - **Reply traffic is scoped to the bridge.** The accept rule for established
   flows is `oifname <bridge>`, not a blanket `ct state established accept`, so a
   destination that was just revoked stops matching an accept rule.
 - **Verification is part of applying.** After loading, the table is read back and
-  its chains, drop policies and bridge coverage are checked. A policy that does
-  not verify is a failure, not a warning.
+  the listing is parsed per chain: each chain's own hook, priority and policy,
+  the input drop for the bridge, the protected range drops, the scope allowlist
+  (addresses *and* ports), the scope exclusions and their ordering before the
+  allowlist, and the bypass/reply/same-bridge rules. Any deviation — including an
+  accept rule the scope does not authorize — is a failure, not a warning. See
+  *Defects found in review* for the substring check this replaced.
+- **The policy mirrors the advisory matcher, ports included.** An entry that
+  names a port is accepted on that port only, and an entry whose port the scope
+  port allow-list excludes produces no accept at all, because `ScopeMatcher`
+  can never allow it either. The network layer is never wider than the matcher.
 - **The host firewall is untouched.** Each engagement owns one table
   (`inet haibox-<id>`); teardown removes that table. No global flush, no change
   to unrelated rules.
@@ -136,6 +150,65 @@ host bridge br-<id>  ──  inet haibox-<id>
 Policy application, verification and lifecycle events are recorded in the
 host-side audit log. Per-flow denial logging is not implemented; when it is, it
 must be bounded and must not capture payloads.
+
+## Defects found in review (2026-11-17)
+
+Three defects in the first implementation of this ADR were found by review and
+reproduced before fixing. They are recorded here rather than edited away,
+because two of them made the profile *wider* than the scope file and one of them
+made the enforcement claim false.
+
+1. **The runtime never rejected hostname scopes.** The rule above said hostnames
+   were refused, but only the generator's helpers did any classification, and
+   `DockerCli._require_scoped_enforcement()` never called
+   `network_rules(scope, reject_hostnames=True)`. A scope of `["example.com"]`
+   therefore produced a scoped runner whose ruleset contained a *comment* where
+   the allow rule belonged: the operator read the scope as enforced and nothing
+   was. **Fix:** the creation path classifies the scope with
+   `reject_hostnames=True` before the network is created, so the run aborts with
+   `ScopeError` and no container; and the generator raises instead of emitting a
+   comment.
+2. **Per-entry ports were discarded, making the policy wider than the scope.**
+   `classify_entry()` returns an `AddressRule.port` and `_parse_entry()` threw it
+   away. `Scope(allowed=["192.0.2.10:8443"], allowed_ports=[443])` generated
+   `ip daddr 192.0.2.10 tcp dport 443 accept`, while
+   `ScopeMatcher.check("192.0.2.10", 443)` denies it. **Fix:** the generator now
+   mirrors `_rule_matches` and `_exclusion_matches` exactly (entry port narrows
+   the accept; an entry port outside the port allow-list emits no accept; an
+   exclusion with a port drops that port and port-less traffic; an exclusion
+   without a port drops the address). Per-entry and port-list widening cases have
+   negative regression tests.
+3. **Verification was substring matching and fail-open.** `verify()` asked only
+   whether `hook forward`, `policy drop`, `hook input` and `iifname "<bridge>"`
+   appeared anywhere in the listing. Three policies that enforce nothing passed:
+   a `forward` chain with `policy accept` (the `policy drop` it matched was in
+   the *input* chain), a correct structure whose allowlist named another address,
+   and a correct structure with every protected-range drop missing. **Fix:**
+   verification parses the listing per chain and checks each chain's hook,
+   priority and own policy, the protected drops, the scope allowlist by address
+   *and* port, the exclusions and their ordering, the bypass/reply/same-bridge
+   rules, and rejects any accept rule the scope does not authorize. The
+   `comment "..."` clause is stripped before matching, so a rule-shaped string
+   inside a comment cannot satisfy a check.
+
+The generator and verifier are also covered by a captured `nft list table`
+listing: the ruleset was loaded with `unshare -rn nft -f` (a user namespace with
+its own network namespace, so the host firewall is untouched) and the parser is
+tested against nft's canonical output (`priority 0` → `priority filter`). The
+host-bound block was additionally demonstrated at packet level inside
+`unshare -rmn` (bridge + veth + netns: the host bridge address was reachable
+before the ruleset was loaded, and `NO_BLOCKED` after). Those probes are
+scratch evidence, not a recorded integration test — see *Consequences*.
+
+### What these fixes do and do not prove
+
+- Proven: the generated ruleset loads in a real kernel, nft accepts it, the
+  parser reads it back in nft's canonical form, and within a private network
+  namespace the host-bound path is blocked once the table is loaded.
+- Not proven: that Docker's own `FORWARD`/`MASQUERADE` rules for the same bridge
+  cannot accept what this table drops on a real Docker endpoint. That ordering
+  is still the prerequisite the *Correction after empirical testing* section
+  names, and it still needs a root-capable Docker host.
 
 ## Correction after empirical testing (2026-11-16)
 
@@ -185,18 +258,26 @@ Authorization semantics that hold today, stated plainly:
   engagement bridge to the host is dropped by an `input` chain, and the chain is
   part of what verification checks before a runner is created. On an `--internal`
   bridge the host also has no address, so there is nothing to reach. **Not yet
-  proven on a real endpoint** — `nft` requires root, so the recorded evidence is
-  unit-level with a scripted runner.
+  proven on a real Docker endpoint** — the recorded evidence is unit-level with a
+  scripted runner, plus a ruleset load and a packet-level probe inside
+  `unshare -rn`/`unshare -rmn` (see *Defects found in review*). Neither of those
+  touches a real Docker network, so it does not establish the ordering against
+  Docker's own `FORWARD` rules.
 - A revoked or excluded destination stops matching an accept rule, because the
   reply rule is scoped to the engagement bridge instead of accepting every
   established flow.
+- The applied policy is no wider than the scope: per-entry ports, the port
+  allow-list and exclusions are compiled the way `ScopeMatcher` decides them, and
+  verification rejects an accept rule the scope does not authorize as well as a
+  missing one.
 - The default profile is unchanged. `isolated` remains the default and the
   recommended profile.
 - **`scoped` does not provide external egress.** It is strictly more restrictive
   than `isolated`: a runner cannot reach an out-of-scope address, and it also
   cannot reach an authorized external one. Operators who need external targets
   must not treat `scoped` as the supported path yet.
-- Hostname scopes stay advisory-only for `isolated` and are refused for `scoped`.
+- Hostname scopes stay advisory-only for `isolated` and are refused for `scoped`
+  at creation time, not only in the generator.
 - This is **not** yet a complete ADR-0003 layer 4. The open items are recorded in
   `docs/roadmap.md`: negative integration tests against a root-capable Docker
   host, proof that Docker's own `FORWARD` rules cannot accept traffic this table
