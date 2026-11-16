@@ -181,10 +181,12 @@ Authorization semantics that hold today, stated plainly:
 
 ## Consequences
 
-- The host-bound bypass this ADR found is closed: traffic from the engagement
-  bridge to the host is dropped by a verified `input` chain, so host services,
-  the bridge address, Docker's embedded DNS and the metadata address are not
-  reachable from a runner.
+- The host-bound bypass this ADR found is addressed in code: traffic from the
+  engagement bridge to the host is dropped by an `input` chain, and the chain is
+  part of what verification checks before a runner is created. On an `--internal`
+  bridge the host also has no address, so there is nothing to reach. **Not yet
+  proven on a real endpoint** — `nft` requires root, so the recorded evidence is
+  unit-level with a scripted runner.
 - A revoked or excluded destination stops matching an accept rule, because the
   reply rule is scoped to the engagement bridge instead of accepting every
   established flow.
