@@ -63,3 +63,73 @@ def test_stats_json_is_machine_readable(prepared_paths, engagement, cli_runner, 
 
     assert result.exit_code == 0, result.output
     assert '"cpu_percent": 1.5' in result.output
+
+
+def test_init_freezes_the_healthcheck_into_the_engagement(prepared_paths, cli_runner) -> None:
+    result = invoke(
+        cli_runner,
+        prepared_paths,
+        "engagement",
+        "init",
+        "healthy",
+        "-t",
+        "10.10.20.5",
+        "--health-cmd",
+        "curl -fsS http://127.0.0.1/",
+        "--health-interval",
+        "10s",
+        "--health-retries",
+        "4",
+    )
+
+    assert result.exit_code == 0, result.output
+    import yaml
+
+    data = yaml.safe_load((prepared_paths.engagement_file("healthy")).read_text())
+    assert data["runtime"]["healthcheck"]["command"] == "curl -fsS http://127.0.0.1/"
+    assert data["runtime"]["healthcheck"]["retries"] == 4
+
+
+def test_init_rejects_an_invalid_healthcheck(prepared_paths, cli_runner) -> None:
+    result = invoke(
+        cli_runner,
+        prepared_paths,
+        "engagement",
+        "init",
+        "broken",
+        "-t",
+        "10.10.20.5",
+        "--health-cmd",
+        "true",
+        "--health-interval",
+        "0s",
+    )
+
+    assert result.exit_code == 1
+    assert "invalid healthcheck" in str(result.exception)
+    assert not prepared_paths.engagement_dir("broken").exists()
+
+
+def test_ps_shows_the_health_column(prepared_paths, engagement, cli_runner, cli) -> None:
+    cli.containers["haibox-demo"] = _info(name="haibox-demo", health="healthy")
+
+    result = invoke(cli_runner, prepared_paths, "container", "ps")
+
+    assert result.exit_code == 0, result.output
+    assert "healthy" in result.output
+
+
+def test_inspect_parses_the_health_status() -> None:
+    from haibox.runtime.docker_cli import DockerCli
+
+    parsed = DockerCli._parse_container(
+        None,  # type: ignore[arg-type]
+        {
+            "Id": "a",
+            "Name": "/haibox-demo",
+            "Config": {"Image": "haibox/core:0.1.0"},
+            "State": {"Status": "running", "Health": {"Status": "unhealthy"}},
+        },
+    )
+
+    assert parsed.health == "unhealthy"

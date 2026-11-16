@@ -234,7 +234,7 @@ disabling it.
 
 | Command | Purpose |
 |---|---|
-| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--allow-empty-scope`, `--no-current`. |
+| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`. |
 | `list` | List engagements with status and profile. |
 | `show [ID] [--json]` | Show one engagement. |
 | `use ID` | Set the current engagement. |
@@ -253,7 +253,7 @@ disabling it.
 | `stop [ID]` | Stop the runner. |
 | `restart [ID]` | Restart the runner. |
 | `rm [ID] [--force] [--yes]` | Remove the runner. |
-| `ps [--all/--running]` | List HAIBOX-managed containers. |
+| `ps [--all/--running]` | List HAIBOX-managed containers with their health state. |
 | `inspect [ID]` | Print container info as JSON. |
 | `stats [ID]` | One read-only `docker stats` sample plus uptime. |
 | `logs [ID] [-n N]` | Show container logs. |
@@ -284,7 +284,7 @@ disabling it.
 |---|---|
 | `add PATH [--note] [--tag] [--engagement ID]` | Copy a file into the host-side evidence store and record its SHA-256. |
 | `list [--tag TAG] [--engagement ID]` | List entries, optionally filtered by tag. |
-| `search [QUERY] [--tag TAG] [--engagement ID]` | Search id, name, note, and tags; contents are not indexed. |
+| `search [QUERY] [--tag TAG] [--contents] [--max-bytes N]` | Search id, name, note, and tags; `--contents` also scans stored bytes (capped per file, binary files skipped). |
 | `verify [--engagement ID]` | Verify every file against the manifest. |
 | `rm ID [--yes]` | Remove a file and its manifest entry. |
 

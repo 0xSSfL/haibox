@@ -13,7 +13,7 @@ from rich.table import Table
 from haibox.audit import AuditLog
 from haibox.cli.context import AppContext, get_context
 from haibox.engagement import EngagementManager
-from haibox.evidence import EvidenceStore
+from haibox.evidence import DEFAULT_SEARCH_BYTES, EvidenceStore
 from haibox.secrets import SecretStore
 
 evidence_app = typer.Typer(help="Manage host-side evidence.")
@@ -98,20 +98,33 @@ def evidence_search(
     ctx: typer.Context,
     query: str = typer.Argument("", help="Substring of the id, name, note, or tag."),
     tag: list[str] | None = typer.Option(None, "--tag", help="Only entries with this tag."),
+    contents: bool = typer.Option(
+        False, "--contents", help="Also scan file contents (capped, binary files are skipped)."
+    ),
+    max_bytes: int = typer.Option(
+        DEFAULT_SEARCH_BYTES,
+        "--max-bytes",
+        help="Per-file byte cap when --contents is used.",
+    ),
     engagement_id: str | None = typer.Option(
         None, "--engagement", help="Engagement identifier."
     ),
 ) -> None:
-    """Search evidence metadata; file contents are not indexed."""
+    """Search evidence metadata, optionally against file contents."""
 
     obj = get_context(ctx)
     resolved = _engagement_id(obj, engagement_id)
     store = EvidenceStore(obj.paths.evidence_dir(resolved))
-    entries = store.search(query, tags=tag)
+    entries = store.search(query, tags=tag, contents=contents, max_bytes=max_bytes)
     obj.audit(
         "evidence.searched",
         engagement=resolved,
-        data={"query": query, "tags": tag or [], "matches": len(entries)},
+        data={
+            "query": query,
+            "tags": tag or [],
+            "contents": contents,
+            "matches": len(entries),
+        },
     )
     _print_evidence(entries, resolved)
 

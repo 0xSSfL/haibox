@@ -41,6 +41,16 @@ def _optional_text(value: Any) -> str | None:
     return str(value)
 
 
+def _duration_ns(value: str) -> int:
+    """Convert an ``Ns``/``Nm``/``Nh`` duration to the nanoseconds Docker uses."""
+
+    units = {"s": 1_000_000_000, "m": 60_000_000_000, "h": 3_600_000_000_000}
+    try:
+        return int(value[:-1]) * units[value[-1].lower()]
+    except (KeyError, ValueError, IndexError):
+        return -1
+
+
 def _percent(value: Any) -> float:
     try:
         return float(str(value).strip().rstrip("%"))
@@ -507,6 +517,9 @@ class DockerCli:
             network_mode=str(host.get("NetworkMode", "")),
             networks=networks,
             started_at=str(state.get("StartedAt", "")),
+            health=str((state.get("Health") or {}).get("Status", ""))
+            if isinstance(state.get("Health"), dict)
+            else "",
         )
 
     def _verify_created_container(self, spec: ContainerSpec) -> None:
@@ -554,6 +567,34 @@ class DockerCli:
             "no-new-privileges is missing",
         )
         expect(config.get("User") == f"{spec.uid}:{spec.gid}", "container user was changed")
+        health_raw = config.get("Healthcheck")
+        health: dict[str, Any] = health_raw if isinstance(health_raw, dict) else {}
+        if spec.healthcheck is None:
+            expect(not health.get("Test"), "a healthcheck was added")
+        else:
+            test = health.get("Test") or []
+            expect(
+                list(test[:1]) == ["CMD-SHELL"]
+                and len(test) > 1
+                and str(test[1]) == spec.healthcheck.command,
+                "healthcheck command was changed",
+            )
+            expect(
+                health.get("Interval") == _duration_ns(spec.healthcheck.interval),
+                "healthcheck interval was changed",
+            )
+            expect(
+                health.get("Timeout") == _duration_ns(spec.healthcheck.timeout),
+                "healthcheck timeout was changed",
+            )
+            expect(
+                health.get("Retries") == spec.healthcheck.retries,
+                "healthcheck retries were changed",
+            )
+            expect(
+                health.get("StartPeriod") == _duration_ns(spec.healthcheck.start_period),
+                "healthcheck start period was changed",
+            )
         expect(str(raw.get("Name", "")).lstrip("/") == spec.name, "container name was changed")
         expect(config.get("Image") == spec.image, "container image was changed")
         tmpfs_raw = host.get("Tmpfs")

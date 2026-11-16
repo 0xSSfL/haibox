@@ -18,7 +18,7 @@ from haibox.cli import ui
 from haibox.cli.context import get_context
 from haibox.engagement import EngagementManager
 from haibox.errors import EngagementError, ValidationError
-from haibox.models import Scope
+from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
 
 engagement_app = typer.Typer(help="Create and manage engagements.")
@@ -65,6 +65,15 @@ def engagement_init(
     uid: int | None = typer.Option(None, "--uid", help="Container UID."),
     gid: int | None = typer.Option(None, "--gid", help="Container GID."),
     notes: str = typer.Option("", "--notes", help="Engagement notes."),
+    health_cmd: str | None = typer.Option(
+        None, "--health-cmd", help="In-container health command, run with /bin/sh -c."
+    ),
+    health_interval: str = typer.Option("30s", "--health-interval", help="Probe interval."),
+    health_timeout: str = typer.Option("5s", "--health-timeout", help="Probe timeout."),
+    health_retries: int = typer.Option(3, "--health-retries", help="Failures before unhealthy."),
+    health_start_period: str = typer.Option(
+        "5s", "--health-start-period", help="Grace period before failures count."
+    ),
     allow_empty_scope: bool = typer.Option(
         False, "--allow-empty-scope", help="Create an engagement that denies all targets."
     ),
@@ -77,6 +86,18 @@ def engagement_init(
     if not targets and not allow_empty_scope:
         raise EngagementError("at least one --target is required (or pass --allow-empty-scope)")
     scope = _scope(targets, exclude, allowed_port, scope_notes)
+    healthcheck: Healthcheck | None = None
+    if health_cmd is not None:
+        try:
+            healthcheck = Healthcheck(
+                command=health_cmd,
+                interval=health_interval,
+                timeout=health_timeout,
+                retries=health_retries,
+                start_period=health_start_period,
+            )
+        except PydanticValidationError as exc:
+            raise ValidationError(f"invalid healthcheck: {exc}") from exc
     manager = EngagementManager(obj.paths)
     profile_name = profile or obj.config.defaults.profile
     try:
@@ -92,6 +113,7 @@ def engagement_init(
             uid=uid,
             gid=gid,
             notes=notes,
+            healthcheck=healthcheck,
             set_current=not no_current,
         )
     except PydanticValidationError as exc:

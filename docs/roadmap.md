@@ -160,13 +160,16 @@ scope file.
       *Delivered:* a Markdown scaffold from the frozen snapshot, evidence
       manifest, and audit-chain state; `pdf` is optional and needs `pandoc`.
       Findings, timeline, and recommendations are explicit empty sections.
-- [x] evidence tagging, checksum verification, and metadata search;
+- [x] evidence tagging, checksum verification, and search;
       *Delivered:* tags are stored, filterable, and searchable with notes and
-      names. File contents are not indexed (they stay on disk).
-- [x] container resource sampling and uptime;
-      *Delivered:* one read-only `docker stats` sample plus uptime from
-      `State.StartedAt`. No Docker healthcheck yet, so `ContainerSpec` is
-      unchanged.
+      names; `--contents` also scans the stored bytes. There is no index: a
+      content scan reads the files, capped per file, and skips binaries.
+- [x] container health checks, uptime, and resource sampling;
+      *Delivered:* an opt-in `Healthcheck` in `ContainerSpec` (command, interval,
+      timeout, retries, start period) emitted as `--health-*` flags, frozen into
+      the engagement, and re-verified from `docker inspect`; the probe runs
+      inside the runner as the runner user. Plus one read-only `docker stats`
+      sample and uptime from `State.StartedAt`.
 - [x] backup and restore runbook for host-side state
       ([backup-restore](runbooks/backup-restore.md)), including the pre- and
       post-restore verification steps.
@@ -175,10 +178,11 @@ scope file.
       keeps the store plaintext, so "key rotation" means ownership and
       permission migration, not re-keying.
 
-**Status (2026-11-16):** every delivered item has unit coverage and the check
-gate passes. The host-only items (scope, archive, evidence, report) need no
-Docker; `container stats` is unit-tested against the fake runtime only and has
-not yet been run against a real endpoint.
+**Status (2026-11-17):** six of seven items are delivered with unit coverage and
+the check gate passes. The host-only items (scope, archive, evidence, report)
+need no Docker. `container stats` and the health-probe verification are
+unit-tested against the fake runtime and the scripted runner only; neither has
+run against a real endpoint yet.
 
 **Exit criteria:** complete engagement lifecycle can be executed, archived,
 restored, and verified on a clean workstation without manual database or file

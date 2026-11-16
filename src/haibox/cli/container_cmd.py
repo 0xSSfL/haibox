@@ -163,6 +163,7 @@ def container_ps(
     table.add_column("Container tag", style="bold white")
     table.add_column("Engagement", style="haibox.muted")
     table.add_column("State")
+    table.add_column("Health")
     table.add_column("Image", style="haibox.info")
     for item in containers:
         state_badge = (
@@ -174,6 +175,7 @@ def container_ps(
             escape(item.name),
             escape(item.engagement or ""),
             state_badge,
+            escape(item.health or "-"),
             escape(item.image),
         )
     ui.get_console().print(table)
@@ -200,6 +202,7 @@ def container_stats(
     payload = {
         "container": name,
         "state": info.state,
+        "health": info.health or "none",
         "uptime_seconds": uptime,
         "cpu_percent": stats.cpu_percent,
         "memory": f"{stats.memory_usage} / {stats.memory_limit}",

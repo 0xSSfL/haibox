@@ -58,6 +58,7 @@ class ContainerInfo:
     network_mode: str = ""
     networks: tuple[str, ...] = ()
     started_at: str = ""
+    health: str = ""
 
     @property
     def uptime_seconds(self) -> int | None:

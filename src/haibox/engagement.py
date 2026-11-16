@@ -15,7 +15,14 @@ from pydantic import ValidationError as PydanticValidationError
 
 from haibox.audit import AuditLog
 from haibox.errors import EngagementError
-from haibox.models import Engagement, Profile, ResourceLimits, RuntimeSettings, Scope
+from haibox.models import (
+    Engagement,
+    Healthcheck,
+    Profile,
+    ResourceLimits,
+    RuntimeSettings,
+    Scope,
+)
 from haibox.paths import Paths, validate_engagement_id
 from haibox.profiles import load_profile
 from haibox.scope import load_scope, scope_to_json
@@ -59,6 +66,7 @@ class EngagementManager:
         gid: int | None = None,
         vpn_provider: str = "local",
         notes: str = "",
+        healthcheck: Healthcheck | None = None,
         set_current: bool = True,
     ) -> Engagement:
         self.paths.ensure()
@@ -114,6 +122,7 @@ class EngagementManager:
                 network_mode=profile.network,
                 capabilities=profile.capabilities,
                 environment=environment,
+                healthcheck=healthcheck if healthcheck is not None else profile.healthcheck,
             ),
             vpn_provider=vpn_provider,
             notes=notes,

@@ -219,3 +219,39 @@ def test_search_never_reads_file_contents(tmp_path: Path) -> None:
 
     assert store.search("secret-inside-the-file") == []
     assert len(store.search("opaque")) == 1
+
+
+def test_search_can_scan_contents(tmp_path: Path) -> None:
+    source = tmp_path / "http.txt"
+    source.write_text("HTTP/1.1 200 OK\nServer: nginx/1.24\n", encoding="utf-8")
+    store = EvidenceStore(tmp_path / "evidence")
+    entry = store.add(source, note="capture")
+
+    assert store.search("nginx") == []
+    assert [item.id for item in store.search("nginx", contents=True)] == [entry.id]
+
+
+def test_content_search_skips_binary_files(tmp_path: Path) -> None:
+    source = tmp_path / "blob.bin"
+    source.write_bytes(b"\x00\x01PK\x03\x04 nginx-marker \x00")
+    store = EvidenceStore(tmp_path / "evidence")
+    store.add(source)
+
+    assert store.search("nginx-marker", contents=True) == []
+
+
+def test_content_search_respects_the_byte_cap(tmp_path: Path) -> None:
+    source = tmp_path / "long.txt"
+    source.write_text("x" * 50 + "needle\n", encoding="utf-8")
+    store = EvidenceStore(tmp_path / "evidence")
+    store.add(source)
+
+    assert store.search("needle", contents=True, max_bytes=20) == []
+    assert len(store.search("needle", contents=True)) == 1
+
+
+def test_content_search_rejects_an_out_of_range_cap(tmp_path: Path) -> None:
+    store = EvidenceStore(tmp_path / "evidence")
+
+    with pytest.raises(EvidenceError, match="byte cap"):
+        store.search("x", contents=True, max_bytes=0)
