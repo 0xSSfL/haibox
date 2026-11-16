@@ -179,10 +179,13 @@ scope file.
       permission migration, not re-keying.
 
 **Status (2026-11-17):** six of seven items are delivered with unit coverage and
-the check gate passes. The host-only items (scope, archive, evidence, report)
-need no Docker. `container stats` and the health-probe verification are
-unit-tested against the fake runtime and the scripted runner only; neither has
-run against a real endpoint yet.
+the check gate passes. The host-only exit criterion was exercised end to end
+against the runbook: an engagement was created, exported, imported into an
+empty data and config directory, and then verified (evidence digests matched,
+the 3-entry audit chain validated, the scope still validated, a report was
+built) with no file surgery. No Docker endpoint was involved, so the runtime
+half of the lifecycle is unproven, and `container stats` plus the health-probe
+check remain fake/scripted only.
 
 **Exit criteria:** complete engagement lifecycle can be executed, archived,
 restored, and verified on a clean workstation without manual database or file
