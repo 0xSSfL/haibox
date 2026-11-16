@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from haibox.errors import ValidationError
-from haibox.models import Engagement
+from haibox.models import Engagement, Healthcheck
 from haibox.paths import Paths
 from haibox.runtime.spec import ContainerSpec, ensure_workspace_ownership
 
@@ -147,3 +148,41 @@ def test_workspace_ownership_check(spec: ContainerSpec) -> None:
 def test_workspace_ownership_requires_a_directory(spec: ContainerSpec, tmp_path: Path) -> None:
     with pytest.raises(ValidationError):
         ensure_workspace_ownership(tmp_path / "missing", os.getuid(), os.getgid())
+
+
+def test_healthcheck_flags_are_emitted(spec: ContainerSpec) -> None:
+    health = Healthcheck(command="curl -fsS http://127.0.0.1/", interval="10s", retries=4)
+
+    args = dataclasses.replace(spec, healthcheck=health).to_create_args()
+
+    assert args[args.index("--health-cmd") + 1] == "curl -fsS http://127.0.0.1/"
+    assert args[args.index("--health-interval") + 1] == "10s"
+    assert args[args.index("--health-retries") + 1] == "4"
+
+
+def test_no_health_flags_without_a_healthcheck(spec: ContainerSpec) -> None:
+    assert "--health-cmd" not in spec.to_create_args()
+
+
+def test_healthcheck_command_must_not_start_with_a_dash(spec: ContainerSpec) -> None:
+    with pytest.raises(ValidationError, match="must not start with '-'"):
+        dataclasses.replace(spec, healthcheck=Healthcheck(command="--flag"))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("command", ""),
+        ("command", "line one\nline two"),
+        ("interval", "0s"),
+        ("interval", "10"),
+        ("timeout", "2x"),
+        ("retries", 0),
+        ("retries", 11),
+    ],
+)
+def test_invalid_healthcheck_fields_are_rejected(field: str, value: object) -> None:
+    values: dict[str, object] = {"command": "true", "interval": "10s"}
+    values[field] = value
+    with pytest.raises(PydanticValidationError):
+        Healthcheck(**values)  # type: ignore[arg-type]

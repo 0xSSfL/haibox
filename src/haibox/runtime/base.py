@@ -8,12 +8,42 @@ shape.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from haibox.models import NetworkProfile, Scope
     from haibox.runtime.spec import ContainerSpec
     from haibox.runtime.vpn_spec import VpnGatewaySpec
+
+
+def parse_docker_timestamp(value: str) -> datetime | None:
+    """Parse a Docker RFC 3339 timestamp; the zero value means "never"."""
+
+    text = value.strip()
+    if not text or text.startswith("0001-01-01"):
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+@dataclass(frozen=True)
+class ContainerStats:
+    """One read-only ``docker stats`` sample."""
+
+    name: str
+    cpu_percent: float
+    memory_usage: str
+    memory_limit: str
+    memory_percent: float
+    network_io: str
+    block_io: str
+    pids: int
 
 
 @dataclass(frozen=True)
@@ -27,6 +57,19 @@ class ContainerInfo:
     created: str = ""
     network_mode: str = ""
     networks: tuple[str, ...] = ()
+    started_at: str = ""
+    health: str = ""
+
+    @property
+    def uptime_seconds(self) -> int | None:
+        """Seconds since the container started, or None when it is not running."""
+
+        if not self.running or not self.started_at:
+            return None
+        started = parse_docker_timestamp(self.started_at)
+        if started is None:
+            return None
+        return max(0, int((datetime.now(tz=UTC) - started).total_seconds()))
 
     @property
     def running(self) -> bool:
@@ -146,6 +189,8 @@ class ContainerRuntime(Protocol):
     def list_containers(self, all: bool = True) -> list[ContainerInfo]: ...
 
     def container_logs(self, name: str, tail: int = 200) -> str: ...
+
+    def container_stats(self, name: str) -> ContainerStats: ...
 
     def exec_interactive(self, name: str, command: list[str]) -> int: ...
 

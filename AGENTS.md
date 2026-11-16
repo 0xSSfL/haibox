@@ -11,8 +11,13 @@ The package and import name is **`haibox`**.
 - Built-in profiles: `src/haibox/data/profiles/`. The top-level `profiles/`
   directory is stale; do not edit it as the source of truth.
 - Image definitions: `images/<name>/manifest.yaml` plus its `Dockerfile`.
+- GUI session runtime: `src/haibox/gui/` (relay, session, credentials, spec);
+  commands in `src/haibox/cli/gui_cmd.py`; decision in
+  `docs/adr/0011-gui-session-in-existing-runner.md`.
 - Architecture: `docs/architecture.md`; trust model: `docs/threat-model.md`;
-  recorded results: `docs/verification-status.md`.
+  recorded results: `docs/verification-status.md`. Long-form program plans,
+  POCs, and research live under `docs/superpowers/`; they are evidence, not
+  source of truth.
 
 ## Commands
 
@@ -33,7 +38,14 @@ uv run haibox doctor
   `haibox`.
 - `make install` runs `uv sync --extra dev` without `--locked`; prefer the
   locked command for reproducible environments.
-- `make check` is the local gate. There is no CI or pre-commit config.
+- `make check` is the local gate; no pull request runs it. There is no
+  pre-commit config. Two workflows are checked in:
+  `.github/workflows/pages.yml` builds the docs site (`mkdocs build --strict`)
+  on every push to `main`, and `.github/workflows/release.yml` checks
+  tag/version agreement, runs `make check`, and publishes on a `v*` tag.
+  GitHub additionally runs CodeQL (default setup) and the Dependabot dependency
+  graph from outside the repository, so a pull request does get a security
+  scan — but still no test that runs the suite.
 - The CLI expects a dedicated `haibox` Docker context and refuses `default`;
   Docker Engine 28+ is required for the isolated gateway mode.
 - Root options such as `--json`, `--data-dir`, and `--config-dir` go before the
@@ -81,8 +93,9 @@ uv run haibox doctor
 - `manifest.yaml` is the source of truth for the base digest, Debian snapshot,
   build args, tool versions, `depends_on`, and verify commands. Update it and
   the Dockerfile together.
-- Six variants exist: `core`, `network-security`, `web-security`,
-  `ad-security`, `osint`, `full`; local tags are `haibox/<name>:0.1.0`.
+- Seven images exist: the six catalog variants `core`, `network-security`,
+  `web-security`, `ad-security`, `osint`, `full`, plus the experimental `gui`
+  image. Local tags are `haibox/<name>:0.1.0`.
 - Image versions are independent of the application version. The six catalog
   images stayed at `0.1.0` across the `0.1.1` and `0.2.0` application
   releases, so a remediation does not have to move the image version. Bump an
@@ -97,12 +110,20 @@ uv run haibox doctor
   `image scan` uses Trivy then Grype, fails when neither scanner can prove OS
   package coverage, and exits 1 on HIGH/CRITICAL findings or a report whose exit
   code contradicts its contents.
-- All six images have recorded Trivy baselines in `docs/image-catalog.md`, and a
-  recorded gate decision exists for every one. Every catalog image still has
-  unresolved HIGH/CRITICAL findings, so no image is scan-clean and the release
-  gate stays red; `docs/image-catalog.md` and `docs/image-validation.md` are
-  authoritative. `images/README.md` and `docs/user-guide.md` still say only
-  Web Security was scanned; trust the catalog matrix.
+- All six catalog images have recorded Trivy baselines in
+  `docs/image-catalog.md`, and a recorded gate decision exists for every one.
+  Each still has unresolved HIGH/CRITICAL findings, so no catalog image is
+  scan-clean and the release gate stays red; `docs/image-catalog.md` and
+  `docs/image-validation.md` are authoritative. `docs/user-guide.md` still says
+  only Web Security was scanned, and `images/README.md` omits `gui/` from its
+  tree and table; trust the catalog matrix.
+- `gui` is the only image with a green scan (0 HIGH/CRITICAL, exit 0), and it is
+  green only through the Grype fallback because Trivy cannot scan Fedora. Its
+  base is a pre-release Fedora snapshot, so the manifest `status` stays
+  `experimental`. `gui_enabled()` in `src/haibox/cli/gui_cmd.py` gates
+  `gui start`/`attach` on `status: active`, so promoting the manifest is the
+  owner decision that ships the GUI; do not flip it to make a test or demo pass.
+  Do not describe the six catalog images as scan-clean because `gui` is.
 - Do not add `--ignore-unfixed`, global ignores, or suppress package/Go-module
   findings. `web-security`, `osint`, and `full` have scoped
   `images/*/trivyignore.yaml` files only for the pinned Nuclei secret fixtures;
@@ -119,8 +140,9 @@ uv run haibox doctor
 - Trust-boundary or invariant changes require `docs/architecture.md`,
   `docs/threat-model.md`, and an ADR under `docs/adr/`.
 - Record verification in `docs/verification-status.md` and
-  `docs/image-validation.md`; update `docs/roadmap.md` for milestone state and
-  `docs/user-guide.md` for user-facing commands.
+  `docs/image-validation.md`; update `docs/roadmap.md` for milestone state,
+  `docs/image-catalog.md` for image facts, and `docs/user-guide.md` for
+  user-facing commands.
 - Use Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `chore:`), one
   focused change per commit.
 

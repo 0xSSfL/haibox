@@ -50,6 +50,14 @@ class EvidenceError(HAIBOXError):
     """Evidence store error."""
 
 
+class ArchiveError(HAIBOXError):
+    """Engagement archive export, verification, or import error."""
+
+
+class ReportError(HAIBOXError):
+    """Engagement report generation error."""
+
+
 class VpnError(HAIBOXError):
     """VPN provider or connection error."""
 

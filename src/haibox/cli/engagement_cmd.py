@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import typer
 import yaml
@@ -12,11 +13,12 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from haibox.archive import export_engagement, import_engagement, verify_archive
 from haibox.cli import ui
 from haibox.cli.context import get_context
 from haibox.engagement import EngagementManager
 from haibox.errors import EngagementError, ValidationError
-from haibox.models import Scope
+from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
 
 engagement_app = typer.Typer(help="Create and manage engagements.")
@@ -63,6 +65,15 @@ def engagement_init(
     uid: int | None = typer.Option(None, "--uid", help="Container UID."),
     gid: int | None = typer.Option(None, "--gid", help="Container GID."),
     notes: str = typer.Option("", "--notes", help="Engagement notes."),
+    health_cmd: str | None = typer.Option(
+        None, "--health-cmd", help="In-container health command, run with /bin/sh -c."
+    ),
+    health_interval: str = typer.Option("30s", "--health-interval", help="Probe interval."),
+    health_timeout: str = typer.Option("5s", "--health-timeout", help="Probe timeout."),
+    health_retries: int = typer.Option(3, "--health-retries", help="Failures before unhealthy."),
+    health_start_period: str = typer.Option(
+        "5s", "--health-start-period", help="Grace period before failures count."
+    ),
     allow_empty_scope: bool = typer.Option(
         False, "--allow-empty-scope", help="Create an engagement that denies all targets."
     ),
@@ -75,6 +86,18 @@ def engagement_init(
     if not targets and not allow_empty_scope:
         raise EngagementError("at least one --target is required (or pass --allow-empty-scope)")
     scope = _scope(targets, exclude, allowed_port, scope_notes)
+    healthcheck: Healthcheck | None = None
+    if health_cmd is not None:
+        try:
+            healthcheck = Healthcheck(
+                command=health_cmd,
+                interval=health_interval,
+                timeout=health_timeout,
+                retries=health_retries,
+                start_period=health_start_period,
+            )
+        except PydanticValidationError as exc:
+            raise ValidationError(f"invalid healthcheck: {exc}") from exc
     manager = EngagementManager(obj.paths)
     profile_name = profile or obj.config.defaults.profile
     try:
@@ -90,6 +113,7 @@ def engagement_init(
             uid=uid,
             gid=gid,
             notes=notes,
+            healthcheck=healthcheck,
             set_current=not no_current,
         )
     except PydanticValidationError as exc:
@@ -246,6 +270,117 @@ def engagement_destroy(
 
     manager.destroy(engagement.id, force=force)
     console.print(f"Destroyed engagement [bold]{engagement.id}[/bold]")
+
+
+@engagement_app.command("export")
+def engagement_export(
+    ctx: typer.Context,
+    engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
+    output: str | None = typer.Option(
+        None, "--output", "-o", help="Archive path; defaults to the platform archives directory."
+    ),
+    with_secrets: bool = typer.Option(
+        False, "--with-secrets", help="Include the plaintext secret store."
+    ),
+) -> None:
+    """Write a verifiable archive of the engagement's host-side data.
+
+    Workspace, evidence, reports, and the audit chain are included.  Secrets
+    are host-only and stay out unless --with-secrets is given.
+    """
+
+    obj = get_context(ctx)
+    resolved = EngagementManager(obj.paths).resolve(engagement_id).id
+    report = export_engagement(
+        obj.paths,
+        resolved,
+        destination=Path(output) if output else None,
+        include_secrets=with_secrets,
+    )
+    obj.audit(
+        "engagement.exported",
+        engagement=resolved,
+        data={
+            "archive": str(report.path),
+            "sha256": report.sha256,
+            "files": report.files,
+            "secrets": report.includes_secrets,
+        },
+    )
+    if obj.json_output:
+        ui.console.print_json(
+            json.dumps(
+                {
+                    "engagement": report.engagement_id,
+                    "archive": str(report.path),
+                    "sha256": report.sha256,
+                    "files": report.files,
+                    "bytes": report.size,
+                    "includes_secrets": report.includes_secrets,
+                },
+                sort_keys=True,
+            )
+        )
+        return
+    console.print(f"Archive [bold]{escape(str(report.path))}[/bold]")
+    console.print(f"  files:   {report.files}")
+    console.print(f"  bytes:   {report.size}")
+    console.print(f"  SHA-256: {report.sha256}")
+    if report.includes_secrets:
+        console.print(
+            "  [haibox.warn]contains secrets in plaintext; protect the archive[/haibox.warn]"
+        )
+
+
+@engagement_app.command("import")
+def engagement_import(
+    ctx: typer.Context,
+    archive: Path = typer.Argument(
+        ..., exists=True, dir_okay=False, readable=True, help="Archive to restore."
+    ),
+    as_id: str | None = typer.Option(
+        None, "--as", help="Restore under this engagement id instead of the archived one."
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Replace an engagement that already exists."
+    ),
+    check: bool = typer.Option(
+        False, "--check", help="Verify the archive without restoring it."
+    ),
+) -> None:
+    """Verify an archive and restore it, without touching the container runtime."""
+
+    obj = get_context(ctx)
+    if check:
+        manifest = verify_archive(archive)
+        if obj.json_output:
+            ui.console.print_json(
+                json.dumps(
+                    {
+                        "valid": True,
+                        "engagement": manifest.engagement_id,
+                        "files": len(manifest.files),
+                        "secrets": manifest.includes_secrets,
+                    },
+                    sort_keys=True,
+                )
+            )
+        else:
+            console.print(
+                f"Archive valid: {len(manifest.files)} files, "
+                f"engagement [bold]{escape(manifest.engagement_id)}[/bold]"
+            )
+        if manifest.includes_secrets:
+            console.print("[haibox.warn]contains plaintext secrets[/haibox.warn]")
+        return
+
+    report = import_engagement(obj.paths, archive, as_id=as_id, force=force)
+    console.print(f"Restored engagement [bold]{escape(report.engagement_id)}[/bold]")
+    console.print(f"  files: {report.files}")
+    console.print(
+        f"  next:  uv run haibox engagement use {report.engagement_id} && "
+        "uv run haibox container create"
+    )
 
 
 __all__ = ["engagement_app"]

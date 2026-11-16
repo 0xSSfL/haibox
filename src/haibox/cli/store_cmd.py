@@ -1,4 +1,4 @@
-"""Scope, evidence, secret, and audit commands."""
+"""Evidence, secret, and audit commands."""
 
 from __future__ import annotations
 
@@ -13,11 +13,9 @@ from rich.table import Table
 from haibox.audit import AuditLog
 from haibox.cli.context import AppContext, get_context
 from haibox.engagement import EngagementManager
-from haibox.evidence import EvidenceStore
-from haibox.scope import ScopeMatcher, scope_to_json
+from haibox.evidence import DEFAULT_SEARCH_BYTES, EvidenceStore
 from haibox.secrets import SecretStore
 
-scope_app = typer.Typer(help="Inspect and evaluate engagement scope.")
 evidence_app = typer.Typer(help="Manage host-side evidence.")
 secret_app = typer.Typer(help="Manage host-only engagement secrets.")
 audit_app = typer.Typer(help="Verify and inspect audit logs.")
@@ -26,53 +24,6 @@ console = Console()
 
 def _engagement_id(obj: AppContext, value: str | None) -> str:
     return EngagementManager(obj.paths).resolve(value).id
-
-
-@scope_app.command("show")
-def scope_show(
-    ctx: typer.Context,
-    engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
-) -> None:
-    """Print the scope file mounted into the container."""
-
-    obj = get_context(ctx)
-    resolved = _engagement_id(obj, engagement_id)
-    typer.echo(scope_to_json(EngagementManager(obj.paths).scope(resolved)), nl=False)
-
-
-@scope_app.command("check")
-def scope_check(
-    ctx: typer.Context,
-    target: str = typer.Argument(..., help="Host, URL, IP, or CIDR member to check."),
-    port: int | None = typer.Option(None, "--port", "-p", help="Target port."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
-) -> None:
-    """Evaluate a target against the engagement scope."""
-
-    obj = get_context(ctx)
-    resolved = _engagement_id(obj, engagement_id)
-    scope = EngagementManager(obj.paths).scope(resolved)
-    decision = ScopeMatcher(scope).check(target, port=port)
-    obj.audit(
-        "scope.checked",
-        engagement=resolved,
-        data={
-            "target": decision.target,
-            "port": decision.port,
-            "allowed": decision.allowed,
-            "reason": decision.reason,
-        },
-    )
-    status = "green" if decision.allowed else "red"
-    label = "allowed" if decision.allowed else "denied"
-    target = escape(decision.target)
-    if decision.port is not None:
-        target += f":{decision.port}"
-    console.print(f"[{status}]{label}[/] {target} — {escape(decision.reason)}")
-    if not decision.allowed:
-        raise typer.Exit(code=1)
 
 
 @evidence_app.command("add")
@@ -103,18 +54,7 @@ def evidence_add(
     console.print(f"  size:    {entry.size}")
 
 
-@evidence_app.command("list")
-def evidence_list(
-    ctx: typer.Context,
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
-) -> None:
-    """List evidence entries."""
-
-    obj = get_context(ctx)
-    resolved = _engagement_id(obj, engagement_id)
-    entries = EvidenceStore(obj.paths.evidence_dir(resolved)).list()
+def _print_evidence(entries, resolved: str) -> None:
     if not entries:
         console.print("No evidence.")
         return
@@ -123,6 +63,7 @@ def evidence_list(
     table.add_column("Original name", no_wrap=True)
     table.add_column("Size")
     table.add_column("Added")
+    table.add_column("Tags")
     table.add_column("Note")
     for entry in entries:
         table.add_row(
@@ -130,9 +71,62 @@ def evidence_list(
             escape(entry.original_name),
             str(entry.size),
             escape(entry.added_at),
+            escape(", ".join(entry.tags)),
             escape(entry.note),
         )
     console.print(table, crop=False)
+
+
+@evidence_app.command("list")
+def evidence_list(
+    ctx: typer.Context,
+    tag: list[str] | None = typer.Option(None, "--tag", help="Only entries with this tag."),
+    engagement_id: str | None = typer.Option(
+        None, "--engagement", help="Engagement identifier."
+    ),
+) -> None:
+    """List evidence entries, optionally filtered by tag."""
+
+    obj = get_context(ctx)
+    resolved = _engagement_id(obj, engagement_id)
+    store = EvidenceStore(obj.paths.evidence_dir(resolved))
+    _print_evidence(store.search(tags=tag), resolved)
+
+
+@evidence_app.command("search")
+def evidence_search(
+    ctx: typer.Context,
+    query: str = typer.Argument("", help="Substring of the id, name, note, or tag."),
+    tag: list[str] | None = typer.Option(None, "--tag", help="Only entries with this tag."),
+    contents: bool = typer.Option(
+        False, "--contents", help="Also scan file contents (capped, binary files are skipped)."
+    ),
+    max_bytes: int = typer.Option(
+        DEFAULT_SEARCH_BYTES,
+        "--max-bytes",
+        help="Per-file byte cap when --contents is used.",
+    ),
+    engagement_id: str | None = typer.Option(
+        None, "--engagement", help="Engagement identifier."
+    ),
+) -> None:
+    """Search evidence metadata, optionally against file contents."""
+
+    obj = get_context(ctx)
+    resolved = _engagement_id(obj, engagement_id)
+    store = EvidenceStore(obj.paths.evidence_dir(resolved))
+    entries = store.search(query, tags=tag, contents=contents, max_bytes=max_bytes)
+    obj.audit(
+        "evidence.searched",
+        engagement=resolved,
+        data={
+            "query": query,
+            "tags": tag or [],
+            "contents": contents,
+            "matches": len(entries),
+        },
+    )
+    _print_evidence(entries, resolved)
 
 
 @evidence_app.command("verify")
@@ -290,4 +284,4 @@ def audit_tail(
         typer.echo(json.dumps(entry, sort_keys=True))
 
 
-__all__ = ["audit_app", "evidence_app", "scope_app", "secret_app"]
+__all__ = ["audit_app", "evidence_app", "secret_app"]

@@ -21,7 +21,9 @@ from haibox.cli.engagement_cmd import engagement_app
 from haibox.cli.execution_cmd import register as register_execution
 from haibox.cli.gui_cmd import gui_app, gui_diagnostics
 from haibox.cli.image_cmd import image_app
-from haibox.cli.store_cmd import audit_app, evidence_app, scope_app, secret_app
+from haibox.cli.report_cmd import report_app
+from haibox.cli.scope_cmd import scope_app
+from haibox.cli.store_cmd import audit_app, evidence_app, secret_app
 from haibox.cli.vpn_cmd import vpn_app
 from haibox.config import load_config, write_default_config
 from haibox.errors import HAIBOXError
@@ -47,6 +49,7 @@ app.add_typer(secret_app, name="secret")
 app.add_typer(audit_app, name="audit")
 app.add_typer(vpn_app, name="vpn")
 app.add_typer(gui_app, name="gui")
+app.add_typer(report_app, name="report")
 register_execution(app)
 
 console = ui.console
