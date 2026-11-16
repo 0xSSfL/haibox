@@ -71,7 +71,8 @@ removes that engagement directory after the archive has fully verified.
 ## After a restore
 
 ```bash
-# 1. Confirm both host-side stores survived.
+# 1. Confirm both host-side stores survived.  Keep --engagement on the audit
+#    check: a bare `audit verify` checks the platform log, not this chain.
 uv run haibox evidence verify --engagement demo
 uv run haibox audit verify --engagement demo
 
