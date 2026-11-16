@@ -1158,3 +1158,34 @@ def test_create_container_rejects_a_changed_healthcheck(spec_with_healthcheck) -
     cli, _ = _cli(handler)
     with pytest.raises(ContainerError, match="healthcheck command was changed"):
         cli.create_container(spec_with_healthcheck)
+
+
+def test_list_containers_fills_the_health_field() -> None:
+    lines = [
+        {
+            "ID": "a" * 12,
+            "Names": "haibox-demo",
+            "Image": "haibox/core:0.1.0",
+            "State": "running",
+            "Status": "Up 1 minute (healthy)",
+            "Labels": "haibox.managed=true,haibox.engagement=demo",
+            "CreatedAt": "2026-01-01 00:00:00 +0000 UTC",
+        },
+        {
+            "ID": "b" * 12,
+            "Names": "haibox-plain",
+            "Image": "haibox/core:0.1.0",
+            "State": "running",
+            "Status": "Up 1 minute",
+            "Labels": "haibox.managed=true",
+            "CreatedAt": "2026-01-01 00:00:00 +0000 UTC",
+        },
+    ]
+    payload = "\n".join(json.dumps(line) for line in lines)
+    cli, runner = _cli(lambda args, kwargs: process_ok(payload))
+
+    containers = cli.list_containers()
+
+    assert [item.health for item in containers] == ["healthy", ""]
+    assert "ps" in runner.calls[0]
+    assert "--all" in runner.calls[0]
