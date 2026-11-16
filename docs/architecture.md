@@ -136,7 +136,11 @@ paths. `to_create_args()` emits the complete `docker create` argument list:
 - `--init`, `--ipc private`, `--restart no`, PID/memory/CPU limits;
 - non-root `--user`;
 - exactly two bind mounts: the workspace (rw) and the scope file (ro);
-- no `--privileged`, `--pid host`, `--device`, `--publish`, or `--volume`.
+- no `--privileged`, `--pid host`, `--device`, `--publish`, or `--volume`;
+- an optional `--health-cmd`, which Docker runs *inside* the runner as the
+  runner user, so it adds no host access and no capability. The probe is frozen
+  into the engagement like the rest of the shape and is re-verified from
+  `docker inspect` (`Config.Healthcheck`) after creation.
 
 ### 3.6 Runtime seam (`runtime/base.py`, `runtime/docker_cli.py`)
 

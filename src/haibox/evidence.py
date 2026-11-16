@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_hex
@@ -24,6 +25,8 @@ from haibox.utils.time import iso_now
 
 _API_VERSION = "haibox/v1"
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+DEFAULT_SEARCH_BYTES = 1024 * 1024
+MAX_SEARCH_BYTES = 64 * 1024 * 1024
 _ID_RE = re.compile(r"^ev-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}-[0-9a-f]{6}$")
 
 
@@ -238,6 +241,55 @@ class EvidenceStore:
 
     def list(self) -> list[EvidenceEntry]:
         return self._entries()
+
+    def search(
+        self,
+        query: str = "",
+        tags: Sequence[str] | None = None,
+        *,
+        contents: bool = False,
+        max_bytes: int = DEFAULT_SEARCH_BYTES,
+    ) -> Sequence[EvidenceEntry]:
+        """Filter entries by tags and a case-insensitive substring.
+
+        By default the substring is matched against metadata (id, original
+        name, note, tags) and the files are never opened.  ``contents`` also
+        scans the stored bytes: without an index that means reading the files,
+        so each one is capped at ``max_bytes`` and NUL bytes mark a binary file
+        that is skipped.  A match in either place counts.
+        """
+
+        if not 1 <= max_bytes <= MAX_SEARCH_BYTES:
+            raise EvidenceError(
+                f"search byte cap must be between 1 and {MAX_SEARCH_BYTES}"
+            )
+        needle = query.strip().lower()
+        required: set[str] = {str(item).strip().lower() for item in tags or () if item.strip()}
+        matches: list[EvidenceEntry] = []
+        for entry in self._entries():
+            entry_tags: set[str] = {item.lower() for item in entry.tags}
+            if required and not required <= entry_tags:
+                continue
+            if not needle:
+                matches.append(entry)
+                continue
+            haystack = " ".join([entry.id, entry.original_name, entry.note, *entry.tags])
+            if needle in haystack.lower():
+                matches.append(entry)
+                continue
+            if contents and self._contains(entry, needle, max_bytes):
+                matches.append(entry)
+        return matches
+
+    def _contains(self, entry: EvidenceEntry, needle: str, max_bytes: int) -> bool:
+        try:
+            with self.path_for(entry).open("rb") as handle:
+                chunk = handle.read(max_bytes)
+        except (OSError, EvidenceError):
+            return False
+        if b"\0" in chunk[:8192]:
+            return False
+        return needle in chunk.decode("utf-8", errors="replace").lower()
 
     def get(self, evidence_id: str) -> EvidenceEntry:
         for entry in self._entries():

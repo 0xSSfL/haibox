@@ -13,6 +13,7 @@ from haibox.errors import ContainerError, RuntimeFailure
 from haibox.models import (
     DockerSettings,
     Engagement,
+    Healthcheck,
     NetworkProfile,
     NetworkSettings,
 )
@@ -62,6 +63,23 @@ def _cli(
     )
 
 
+def _health_payload(health) -> dict[str, Any]:
+    if health is None:
+        return {}
+    units = {"s": 1_000_000_000, "m": 60_000_000_000, "h": 3_600_000_000_000}
+
+    def ns(value: str) -> int:
+        return int(value[:-1]) * units[value[-1].lower()]
+
+    return {
+        "Test": ["CMD-SHELL", health.command],
+        "Interval": ns(health.interval),
+        "Timeout": ns(health.timeout),
+        "Retries": health.retries,
+        "StartPeriod": ns(health.start_period),
+    }
+
+
 def _payload(spec: ContainerSpec, *, container_id: str = "a" * 64) -> dict[str, Any]:
     return {
         "Id": container_id,
@@ -71,6 +89,7 @@ def _payload(spec: ContainerSpec, *, container_id: str = "a" * 64) -> dict[str, 
             "Image": spec.image,
             "User": f"{spec.uid}:{spec.gid}",
             "Labels": dict(spec.labels),
+            "Healthcheck": _health_payload(spec.healthcheck),
         },
         "HostConfig": {
             "Privileged": False,
@@ -626,6 +645,20 @@ def test_network_remove_skips_policy_for_an_isolated_network() -> None:
     assert not any(call and call[0] == "nft" for call in runner.calls)
 
 
+@pytest.fixture
+def spec_with_healthcheck(spec: ContainerSpec) -> ContainerSpec:
+    return dataclasses.replace(
+        spec,
+        healthcheck=Healthcheck(
+            command="curl -fsS http://127.0.0.1/",
+            interval="10s",
+            timeout="2s",
+            retries=4,
+            start_period="15s",
+        ),
+    )
+
+
 def test_create_container_verifies_the_security_shape(spec: ContainerSpec) -> None:
     created = False
     network_created = False
@@ -1130,3 +1163,90 @@ def test_create_vpn_gateway_removes_a_failed_container(
         "rm" in call and "--force" in call and "--volumes" in call
         for call in runner.calls
     )
+
+
+def test_create_container_sends_the_healthcheck_flags(spec_with_healthcheck) -> None:
+    created = False
+    network_created = False
+    payload = _payload(spec_with_healthcheck)
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        nonlocal created, network_created
+        del kwargs
+        if "network" in args and "inspect" in args:
+            return (
+                process_ok(_network_payload())
+                if network_created
+                else process_fail("not found")
+            )
+        if "network" in args and "create" in args:
+            network_created = True
+            return process_ok()
+        if "inspect" in args:
+            return process_ok(json.dumps(payload)) if created else process_fail("not found")
+        if "create" in args:
+            created = True
+            return process_ok("container-id\n")
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler)
+    assert cli.create_container(spec_with_healthcheck) == "container-id"
+    create = next(call for call in runner.calls if "create" in call and "--health-cmd" in call)
+    assert "curl -fsS http://127.0.0.1/" in create
+    assert create[create.index("--health-retries") + 1] == "4"
+
+
+def test_create_container_rejects_a_changed_healthcheck(spec_with_healthcheck) -> None:
+    payload = _payload(spec_with_healthcheck)
+    payload["Config"]["Healthcheck"]["Test"] = ["CMD-SHELL", "true"]
+    created = False
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        nonlocal created
+        del kwargs
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload())
+        if "inspect" in args:
+            return process_ok(json.dumps(payload)) if created else process_fail("not found")
+        if "create" in args:
+            created = True
+            return process_ok("container-id\n")
+        if "rm" in args:
+            created = False
+            return process_ok()
+        return process_ok()
+
+    cli, _ = _cli(handler)
+    with pytest.raises(ContainerError, match="healthcheck command was changed"):
+        cli.create_container(spec_with_healthcheck)
+
+
+def test_list_containers_fills_the_health_field() -> None:
+    lines = [
+        {
+            "ID": "a" * 12,
+            "Names": "haibox-demo",
+            "Image": "haibox/core:0.1.0",
+            "State": "running",
+            "Status": "Up 1 minute (healthy)",
+            "Labels": "haibox.managed=true,haibox.engagement=demo",
+            "CreatedAt": "2026-01-01 00:00:00 +0000 UTC",
+        },
+        {
+            "ID": "b" * 12,
+            "Names": "haibox-plain",
+            "Image": "haibox/core:0.1.0",
+            "State": "running",
+            "Status": "Up 1 minute",
+            "Labels": "haibox.managed=true",
+            "CreatedAt": "2026-01-01 00:00:00 +0000 UTC",
+        },
+    ]
+    payload = "\n".join(json.dumps(line) for line in lines)
+    cli, runner = _cli(lambda args, kwargs: process_ok(payload))
+
+    containers = cli.list_containers()
+
+    assert [item.health for item in containers] == ["healthy", ""]
+    assert "ps" in runner.calls[0]
+    assert "--all" in runner.calls[0]

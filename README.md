@@ -173,6 +173,9 @@ the current engagement.
 | Show its scope | `uv run haibox scope show` |
 | Stop its container | `uv run haibox container stop` |
 | Check stored evidence | `uv run haibox evidence verify` |
+| Back the engagement up | `uv run haibox engagement export -o /media/backup/demo.tar.gz` |
+| Restore it on another host | `uv run haibox engagement import /media/backup/demo.tar.gz` |
+| Write a report scaffold | `uv run haibox report build` |
 | Show available commands | `uv run haibox --help` |
 
 By default, each engagement's files live under

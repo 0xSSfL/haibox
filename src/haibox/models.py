@@ -17,6 +17,7 @@ _NETWORK_NAME_RE = re.compile(r"^(haibox-[a-z0-9][a-z0-9-]{0,61}|none)$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MEMORY_RE = re.compile(r"^[1-9][0-9]*[bkmg]?$", re.IGNORECASE)
 _HOSTNAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_DURATION_RE = re.compile(r"^[1-9][0-9]*[smh]$")
 
 # Capabilities that a profile may request. Everything else is refused even if
 # a future profile or user configuration asks for it.
@@ -108,6 +109,52 @@ class ResourceLimits(StrictModel):
         return value
 
 
+def _valid_duration(value: str) -> str:
+    value = value.strip().lower()
+    if not _DURATION_RE.fullmatch(value):
+        raise ValueError("durations must look like '30s', '5m', or '1h'")
+    return value
+
+
+class Healthcheck(StrictModel):
+    """In-container health probe.
+
+    Docker runs the command inside the runner as the runner user with
+    ``/bin/sh -c``.  It adds no host access, so the deny-by-default container
+    shape is unchanged; the probe only reports state to Docker.
+    """
+
+    command: str
+    interval: str = "30s"
+    timeout: str = "5s"
+    retries: int = 3
+    start_period: str = "5s"
+
+    @field_validator("command")
+    @classmethod
+    def _valid_command(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("healthcheck command must not be empty")
+        if "\n" in value or "\r" in value:
+            raise ValueError("healthcheck command must be a single line")
+        if len(value) > 512:
+            raise ValueError("healthcheck command is longer than 512 characters")
+        return value
+
+    @field_validator("interval", "timeout", "start_period")
+    @classmethod
+    def _valid_intervals(cls, value: str) -> str:
+        return _valid_duration(value)
+
+    @field_validator("retries")
+    @classmethod
+    def _valid_retries(cls, value: int) -> int:
+        if not 1 <= value <= 10:
+            raise ValueError("healthcheck retries must be between 1 and 10")
+        return value
+
+
 class RuntimeSettings(StrictModel):
     """Security-relevant container shape frozen at engagement creation.
 
@@ -125,6 +172,7 @@ class RuntimeSettings(StrictModel):
     network_mode: Literal["isolated", "none", "scoped"] = "isolated"
     capabilities: list[str] = Field(default_factory=list)
     environment: dict[str, str] = Field(default_factory=dict)
+    healthcheck: Healthcheck | None = None
 
     @field_validator("container_name")
     @classmethod
@@ -280,6 +328,7 @@ class Profile(StrictModel):
     capabilities: list[str] = Field(default_factory=list)
     environment: dict[str, str] = Field(default_factory=dict)
     tools: list[str] = Field(default_factory=list)
+    healthcheck: Healthcheck | None = None
 
     @field_validator("name")
     @classmethod

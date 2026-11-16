@@ -81,11 +81,14 @@ The CRITICAL findings across the catalog are:
 - `CVE-2026-6653` in Debian `libxml2` (pulled into `ad-security` by
   `samba-common-bin`, inherited by `full`).
 
-The 162 HIGH findings are concentrated in the Debian base (`python3.13`,
-`util-linux`, `libexpat1`, `libsqlite3-0`, `curl`, `libpcap0.8t64`, `libacl1`)
-and in Go modules embedded by the latest upstream releases (`golang.org/x/net`,
-`golang.org/x/crypto`, `echo`, `kin-openapi`, `x/mod`, `x/text`,
-`klauspost/compress`, `pgx`, `grpc`, `go-git`, `go-jose`). They are analysed in
+The remaining HIGH findings are concentrated in the Debian base
+(`python3.13`, `util-linux`, `libexpat1`, `libsqlite3-0`, `curl`,
+`libpcap0.8t64`, `libacl1`), which every catalog image inherits, and — now only
+in `osint` and `full` — in Go modules embedded by the pinned upstream tool
+releases (`golang.org/x/net`, `golang.org/x/crypto`, `echo`, `kin-openapi`,
+`x/mod`, `x/text`, `klauspost/compress`, `pgx`, `grpc`, `go-git`, `go-jose`).
+`web-security` has no Go-module findings after the 2026-11-13 rebuild. Per-image
+counts are in [`image-catalog.md`](image-catalog.md); they are analysed in
 [`vulnerability-risk-register.md`](vulnerability-risk-register.md) and are not
 suppressed.
 
@@ -157,13 +160,49 @@ scope file.
 
 **Goal:** a comfortable, auditable manual workflow.
 
-- scope editing commands and validation (`haibox scope edit`, `validate`, `diff`);
-- engagement export/import and archive format (`haibox engagement export/import`);
-- report scaffolding and Markdown/PDF synthesis;
-- evidence tagging, checksum verification, and full-text search;
-- container health checks, uptime monitoring, and live resource metrics;
-- backup and restore runbooks for host-side state;
-- key rotation and migration for the vault identity.
+- [x] scope validation and editing (`haibox scope validate|diff|edit`);
+      *Delivered:* entries are compiled before a write, duplicates and
+      exclusion shadowing are reported, `edit` refuses an invalid file and
+      keeps the old scope, and `diff` exits 1 on any difference so it can gate
+      a review.
+- [x] engagement export/import with a verified archive format;
+      *Delivered:* tar.gz with a per-member SHA-256 manifest and the audit-chain
+      head; import verifies manifest version, checksums, and chain before
+      writing, rejects traversal members and symlinks, refuses an existing id
+      without `--force`, and excludes secrets unless `--with-secrets`.
+- [x] report scaffolding with Markdown/PDF synthesis;
+      *Delivered:* a Markdown scaffold from the frozen snapshot, evidence
+      manifest, and audit-chain state; `pdf` is optional and needs `pandoc`.
+      Findings, timeline, and recommendations are explicit empty sections.
+- [x] evidence tagging, checksum verification, and search;
+      *Delivered:* tags are stored, filterable, and searchable with notes and
+      names; `--contents` also scans the stored bytes. There is no index: a
+      content scan reads the files, capped per file, and skips binaries.
+- [x] container health checks, uptime, and resource sampling;
+      *Delivered:* an opt-in `Healthcheck` in `ContainerSpec` (command, interval,
+      timeout, retries, start period) emitted as `--health-*` flags, frozen into
+      the engagement, and re-verified from `docker inspect`; the probe runs
+      inside the runner as the runner user. Plus one read-only `docker stats`
+      sample and uptime from `State.StartedAt`.
+- [x] backup and restore runbook for host-side state
+      ([backup-restore](runbooks/backup-restore.md)), including the pre- and
+      post-restore verification steps.
+- [ ] migrate secrets and audit ownership to the `haibox-vault` identity;
+      blocked on the M2 vault item. Encryption is *not* part of this: ADR-0002
+      keeps the store plaintext, so "key rotation" means ownership and
+      permission migration, not re-keying.
+
+**Status (2026-11-17):** six of seven items are delivered with unit coverage and
+the check gate passes. The exit criterion has now been exercised end to end on
+both halves. Host side: create, export, import into an empty data and config
+directory, then verify — evidence digests matched, the audit chain validated,
+the scope still validated, a report was built. Runtime side, against the
+`haibox` Docker context (Engine 29.9.3): the restored engagement recreated its
+network and a runner with the frozen health probe, which reached `healthy`;
+`container ps` and `container stats` both reported it, and CLI cleanup left no
+container or network behind. That run found and fixed a real bug — `ps` never
+showed health because `docker ps` JSON has no health field. The only open item
+is the vault identity migration, which waits on M2.
 
 **Exit criteria:** complete engagement lifecycle can be executed, archived,
 restored, and verified on a clean workstation without manual database or file
@@ -222,7 +261,7 @@ Fedora and Debian.
 A thin client over the same CLI and broker interfaces. It must not add a new
 privileged path.
 
-**Current state (2026-11-11):** design review and readiness prototype only.
+**Prototype state (2026-11-11):** design review and readiness prototype only.
 [ADR-0011](adr/0011-gui-session-in-existing-runner.md) chooses the existing
 GUI-enabled runner over a per-engagement sidecar and fixes an engagement-bound
 Unix-socket relay, independent Xpra file authentication, deny-by-default
@@ -230,10 +269,11 @@ forwarding, and isolated-network restriction. The prototype passed Fedora 44 X11
 and headless-Wayland display/surface tests, plus authentication,
 cross-engagement, concurrency, detach, stop, and cleanup negatives. It did not
 pass the image vulnerability gate: Grype covers Fedora 44 but reports 4
-CRITICAL and 61 HIGH findings. A 2026-11-12 hardening pass added fail-closed
-isolated/empty-scope preflight, canonical scope-file comparison, exact network
-membership checks, private password and socket directories, credential rotation
-and removal, bounded relay cleanup, and a verified session replacement that
+CRITICAL and 61 HIGH findings (superseded by the Fedora 46 image below). A
+2026-11-12 hardening pass added fail-closed isolated/empty-scope preflight,
+canonical scope-file comparison, exact network membership checks, private
+password and socket directories, credential rotation and removal, bounded relay
+cleanup, and a verified session replacement that
 refuses to reset the runtime, replace the credential, or start a second server
 until the previous server is confirmed gone. The hardened scripts were re-run on
 a disposable real Docker endpoint with 64 fake-runtime regressions covering the
@@ -255,16 +295,17 @@ Fedora 46 stable release is still outstanding.
 
 **Not started:**
 
-- `ContainerSpec` GUI fields or a supported GUI runtime seam;
 - the rebuild of the GUI image on the Fedora 46 stable release (the candidate
   image scans clean but its base is still a pre-release snapshot);
-- hostile-stream testing, resource limits, and a host-client version matrix;
+- a reviewed Xpra client/server version matrix;
 - a real Fedora Workstation Wayland input test;
 - Debian packaging and host-client distribution.
 
-**Exit criteria:** the image gate is open, the relay and session lifecycle are
-product code with negative integration tests, GUI refuses non-isolated networks
-and external scopes, and the host-client matrix (X11 and Wayland) is recorded.
+**Exit criteria:** the image gate is accepted on a stable Fedora base (the
+candidate image already scans clean, but its base is still pre-release), the
+relay and session lifecycle are product code with negative integration tests,
+GUI refuses non-isolated networks and external scopes, and the host-client
+matrix (X11 and Wayland) is recorded.
 
 ## Deferred indefinitely
 

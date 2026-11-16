@@ -54,6 +54,7 @@ nav:
       - User Guide: user-guide.md
       - Runbooks:
           - KVM VM Setup: runbooks/kvm-vm-setup.md
+          - Backup and Restore: runbooks/backup-restore.md
   - Toolkits:
       - Image Catalog: image-catalog.md
       - Image Validation: image-validation.md

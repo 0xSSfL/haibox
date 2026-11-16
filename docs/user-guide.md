@@ -151,8 +151,14 @@ shell / run
   ├── execute inside the runner
   └── audit shell.opened/closed or command.executed (argv redacted)
 
+engagement export/import
+  ├── export: verifiable tar.gz of workspace, evidence, reports, audit
+  │           (secrets only with --with-secrets)
+  ├── import: verify manifest, checksums, and audit chain, then restore
+  └── import --as ID / --force to rename or replace
+
 engagement archive/destroy
-  ├── archive: move data, keep it
+  ├── archive: mark archived and clear the current pointer; data stays
   └── destroy: remove container, network, workspace, evidence, reports,
                secrets, audit; refuse unmanaged resources
 ```
@@ -228,12 +234,14 @@ disabling it.
 
 | Command | Purpose |
 |---|---|
-| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--allow-empty-scope`, `--no-current`. |
+| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`. |
 | `list` | List engagements with status and profile. |
 | `show [ID] [--json]` | Show one engagement. |
 | `use ID` | Set the current engagement. |
 | `current` | Print the current engagement. |
-| `archive [ID]` | Archive without deleting data. |
+| `archive [ID]` | Mark archived and clear the current pointer; data stays in place. |
+| `export [ID] [-o PATH] [--with-secrets]` | Write a verifiable archive and print its SHA-256. |
+| `import ARCHIVE [--as ID] [--force] [--check]` | Verify and restore; `--check` verifies only. |
 | `destroy [ID] [--force] [--yes]` | Delete the engagement and its local data. |
 
 ### 7.3 `container`
@@ -245,8 +253,9 @@ disabling it.
 | `stop [ID]` | Stop the runner. |
 | `restart [ID]` | Restart the runner. |
 | `rm [ID] [--force] [--yes]` | Remove the runner. |
-| `ps [--all/--running]` | List HAIBOX-managed containers. |
+| `ps [--all/--running]` | List HAIBOX-managed containers with their health state. |
 | `inspect [ID]` | Print container info as JSON. |
+| `stats [ID]` | One read-only `docker stats` sample plus uptime. |
 | `logs [ID] [-n N]` | Show container logs. |
 
 ### 7.4 `image`
@@ -265,13 +274,17 @@ disabling it.
 |---|---|
 | `show [--engagement ID]` | Print the scope file. |
 | `check TARGET [--port N] [--engagement ID]` | Evaluate a target; exits non-zero if denied. |
+| `validate [ID] [--file PATH] [--allow-empty]` | Compile every entry; exits non-zero on anything the matcher would reject. |
+| `diff FILE [--engagement ID]` | Compare the frozen scope with a proposed file; exits 1 when they differ. |
+| `edit [ID] [--file PATH] [--yes] [--allow-empty]` | Open an editor (or apply a file), validate, confirm, then re-freeze with an audit entry. |
 
 ### 7.6 `evidence`
 
 | Command | Purpose |
 |---|---|
 | `add PATH [--note] [--tag] [--engagement ID]` | Copy a file into the host-side evidence store and record its SHA-256. |
-| `list [--engagement ID]` | List entries. |
+| `list [--tag TAG] [--engagement ID]` | List entries, optionally filtered by tag. |
+| `search [QUERY] [--tag TAG] [--contents] [--max-bytes N]` | Search id, name, note, and tags; `--contents` also scans stored bytes (capped per file, binary files skipped). |
 | `verify [--engagement ID]` | Verify every file against the manifest. |
 | `rm ID [--yes]` | Remove a file and its manifest entry. |
 

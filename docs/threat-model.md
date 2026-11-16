@@ -315,6 +315,11 @@ limits.
 Add a project quota or a dedicated volume with a quota before untrusted
 engagements.
 
+The optional health probe is in-container only: Docker runs it with
+`/bin/sh -c` as the runner user, inside the same namespaces and the read-only
+root. It cannot reach the host or gain a capability, but a wasteful probe adds
+its own CPU cost to the limits above.
+
 ### T14. AI prompt injection / tool abuse (deferred)
 
 **Scenario:** target content instructs an AI agent to run an out-of-scope

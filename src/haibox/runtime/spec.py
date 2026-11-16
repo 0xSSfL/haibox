@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from haibox.errors import ValidationError
-from haibox.models import ALLOWED_CAPABILITIES, FORBIDDEN_ENV_KEYS, Engagement
+from haibox.models import ALLOWED_CAPABILITIES, FORBIDDEN_ENV_KEYS, Engagement, Healthcheck
 from haibox.paths import Paths
 from haibox.runtime.base import labels_for
 
@@ -42,6 +42,7 @@ class ContainerSpec:
     environment: dict[str, str] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
     network_profile: NetworkMode = "isolated"
+    healthcheck: Healthcheck | None = None
     hostname: str = ""
     sleep_command: tuple[str, ...] = ("/bin/sh", "-c", "exec sleep infinity")
 
@@ -70,6 +71,11 @@ class ContainerSpec:
                 raise ValidationError(f"invalid environment variable name: {key!r}")
             if key in FORBIDDEN_ENV_KEYS:
                 raise ValidationError(f"environment variable is not allowed: {key}")
+        if self.healthcheck is not None:
+            if not self.healthcheck.command.strip():
+                raise ValidationError("healthcheck command must not be empty")
+            if self.healthcheck.command.startswith("-"):
+                raise ValidationError("healthcheck command must not start with '-'")
         if self.labels.get("haibox.managed") != "true":
             raise ValidationError("container must carry the haibox.managed=true label")
         if not self.workspace.is_absolute() or not self.scope_file.is_absolute():
@@ -110,6 +116,7 @@ class ContainerSpec:
             environment=dict(runtime.environment),
             labels=labels_for(engagement.id, engagement.profile, engagement.image),
             network_profile=runtime.network_mode,
+            healthcheck=runtime.healthcheck,
         )
 
     def to_create_args(self) -> list[str]:
@@ -160,6 +167,23 @@ class ContainerSpec:
         ]
         for capability in self.capabilities:
             args.extend(["--cap-add", capability])
+        if self.healthcheck is not None:
+            # Docker runs this with /bin/sh -c inside the runner.  The value is
+            # one argv element, so the host never shells out to build it.
+            args.extend(
+                [
+                    "--health-cmd",
+                    self.healthcheck.command,
+                    "--health-interval",
+                    self.healthcheck.interval,
+                    "--health-timeout",
+                    self.healthcheck.timeout,
+                    "--health-retries",
+                    str(self.healthcheck.retries),
+                    "--health-start-period",
+                    self.healthcheck.start_period,
+                ]
+            )
         for key in sorted(self.labels):
             args.extend(["--label", f"{key}={self.labels[key]}"])
         for key in sorted(self.environment):

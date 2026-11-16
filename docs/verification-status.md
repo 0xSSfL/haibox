@@ -9,9 +9,9 @@ as working until the corresponding row has a recorded result.
 | Check | Status |
 |---|---|
 | `uv sync --extra dev` | Passed on Fedora, 2026-11-03 |
-| `pytest` (unit, fake runtime) | 392 passed, 2 skipped (integration opt-in), 2026-11-12 |
-| `ruff check .` | Passed, 2026-11-12 |
-| `mypy src` | Passed, 2026-11-12 |
+| `pytest` (unit, fake runtime) | 524 passed, 5 skipped (integration opt-in), 2026-11-16 |
+| `ruff check .` | Passed, 2026-11-16 |
+| `mypy src` | Passed, 2026-11-16 |
 | `haibox` CLI invocation | `version`, `init`, `doctor`, `info`, `tui` passed on Fedora, 2026-11-09 |
 | Docker context `haibox` | Created; client/server 29.9.2, rechecked 2026-11-08 |
 | Docker integration smoke test | Passed with the final image: 2 passed, 2026-11-09 |
@@ -32,6 +32,7 @@ as working until the corresponding row has a recorded result.
 | Web Security Go-tool rebuild | **Passed** against real Docker: all seven Go tools rebuilt from their pinned upstream releases with the vulnerable transitive modules replaced; the build enforces 40 required module versions and rejects 29 forbidden ones, resolves modules read-only, and compares `go.mod`/`go.sum` against the committed copies; `image verify` passed and an in-image smoke test passed (7 version checks, 6 functional checks, 40 module read-backs). Trivy 227 → 147 findings (3 CRITICAL → 0, 224 → 147 HIGH) with 0 findings left in the Go binaries; Grype 271 → 218 HIGH/CRITICAL with 46 advisories removed and none added. Scanned against the previous remediated build the result is identical (147 and 590 matches, 0 advisories added), so the build corrections introduce no new finding. The gate stays red on the 145 Debian OS findings, which have no fix in trixie, 2026-11-13 |
 | Scanner coverage and Grype fallback | **Passed** against real Docker: Trivy covered Debian core (138 findings); Fedora 44 (`Unsupported os`) fell back to Grype for 16 HIGH, and Arch Linux (OS not detected) combined 2 Grype HIGH with 24 Trivy non-OS findings. Uncovered reports fail instead of passing, 2026-11-11 |
 | Scanner validation hardening | **Passed** against real Docker and unit regressions: Trivy `--list-all-pkgs` now requires an `os-pkgs` result with a package-manager type and non-empty package inventory; Grype requires image target identity/layers/size, distro name and version, a valid database, and structurally complete matches. Reports with contradictory exit codes, missing inventory, or malformed matches fail. Rerun reproduced Debian 138, Fedora 16, and Arch 26 combined findings, 2026-11-11 |
+| M3 manual-lane commands (host-side) | Unit-tested only, 2026-11-16: `scope validate/diff/edit`, `engagement export/import`, `evidence search`/`--tag`/`--contents`, `report build/list`. These need no Docker endpoint; none has been exercised against a real engagement yet, so treat them as source-level. `container stats` and the health-probe verification are fake/scripted only and have **not** run against a real endpoint, so live sampling, uptime parsing, and a real probe are unverified. |
 | Trivy suppression scope check | **Passed** for `web-security`, `osint`, and `full`: all removed secret findings matched declared path/rule scopes, 2026-11-09 |
 | `haibox info` / interactive menu | `info` (table and JSON) and `tui` smoke-tested, 2026-11-09 |
 | KVM VM | Optional; not created |
@@ -50,6 +51,14 @@ as working until the corresponding row has a recorded result.
 | Host-side hash-chained audit log | Implemented; unit tests pass |
 | Host-only secret store | Implemented; plaintext at rest |
 | Host-only evidence store with SHA-256 manifests | Implemented; unit tests pass |
+| Scope validation and editing | Implemented (`scope validate/diff/edit`); unit tests cover invalid entries, exclusion shadowing, refusal without a write, and the audit entry |
+| Engagement export and import | Implemented; unit tests cover the round trip, checksum and audit-chain tamper detection, traversal members, symlinks, secrets opt-in, and `--force` |
+| Report scaffold | Implemented; unit tests cover scope drift, a broken audit chain, an empty evidence store, private file mode, and the missing-`pandoc` path |
+| Evidence search and tag filter | Implemented; metadata only, contents are not indexed |
+| Container stats and uptime | Verified 2026-11-17 against the `haibox` context (Engine 29.9.3): one `docker stats` sample plus uptime from `State.StartedAt` returned `state=running`, `uptime_seconds=13`/`24`, memory, and PID counts for a real runner. |
+| M3 clean-workstation lifecycle (runtime included) | Verified 2026-11-17 against the `haibox` context, on top of the host-side run: the exported engagement was imported with `--as` into an empty data/config directory, `evidence verify`, `audit verify --engagement` (6 entries), and `scope validate` all passed, and `container create` recreated the network and a runner that reached `healthy`. Cleanup went through the CLI (`container rm --force`, `engagement destroy --force`), leaving no container or network behind. Host-side detail from the earlier run:  `engagement init` with a frozen scope → `evidence add` → `scope validate` → `engagement export` → `import --check` on a second, empty data and config directory → `engagement import` → `evidence verify` (1 entry) → `audit verify --engagement` (3 entries) → `scope validate` → `report build`. Evidence file digests were identical on both sides, so the restore is byte-exact; no file surgery was needed. No Docker endpoint was involved, so the runtime half of the lifecycle is still unproven. |
+| Opt-in container health probe | Verified 2026-11-17 against the `haibox` context: `engagement init --health-cmd` produced `Config.Healthcheck = {Test: [CMD-SHELL, ...], Interval: 5s, Timeout: 5s, StartPeriod: 5s, Retries: 2}`, the container reached `healthy` with `FailingStreak=0`, and `container ps` plus `container stats` both reported it. Doing this found a real bug: `ps` read health from `docker ps` JSON, which has no health field, so every row showed `-`; it now parses the `(healthy)`/`(unhealthy)`/`(health: starting)` wrapper on the status text. An opt-in integration test (`test_health_probe_is_observable`) now runs the probe against a real endpoint and asserts both read paths, so the regression cannot come back unnoticed. |
+| Evidence content search | Implemented (`search --contents`); capped per file, binary files skipped, no index |
 | Web Security Dockerfile + pinned tool manifest | Built and verified; scan gate open on dependency findings |
 | Image build/verify/scan adapters | Implemented; Docker/scanner required |
 | Core / Network Security images | Built and verified; Core is the shared base |

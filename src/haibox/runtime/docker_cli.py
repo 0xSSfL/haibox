@@ -18,6 +18,7 @@ from haibox.models import DockerSettings, NetworkProfile, Scope
 from haibox.policy.nftables import NftablesPolicy
 from haibox.runtime.base import (
     ContainerInfo,
+    ContainerStats,
     ExecResult,
     ExecStream,
     ImageInfo,
@@ -32,12 +33,54 @@ from haibox.utils.redact import redact_args, redact_text
 
 _NAME_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
 _NETWORK_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
+_HEALTH_IN_STATUS = re.compile(
+    r"\(((?:health: )?(?:healthy|unhealthy|starting))\)", re.I
+)
 
 
 def _optional_text(value: Any) -> str | None:
     if value is None or value == "":
         return None
     return str(value)
+
+
+def _health_from_status(status: str) -> str:
+    """Recover the health state Docker appends to the ``ps`` status text.
+
+    ``docker ps --format '{{json .}}'`` has no health field, but the rendered
+    status carries it: ``Up 2 minutes (healthy)``.  Only that wrapper is parsed,
+    so a status without a probe stays empty.
+    """
+
+    match = _HEALTH_IN_STATUS.search(status)
+    if match is None:
+        return ""
+    found = match.group(1).strip().lower()
+    return "starting" if found == "health: starting" else found
+
+
+def _duration_ns(value: str) -> int:
+    """Convert an ``Ns``/``Nm``/``Nh`` duration to the nanoseconds Docker uses."""
+
+    units = {"s": 1_000_000_000, "m": 60_000_000_000, "h": 3_600_000_000_000}
+    try:
+        return int(value[:-1]) * units[value[-1].lower()]
+    except (KeyError, ValueError, IndexError):
+        return -1
+
+
+def _percent(value: Any) -> float:
+    try:
+        return float(str(value).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
 
 
 def _normalise_capabilities(values: list[Any]) -> list[str]:
@@ -525,6 +568,10 @@ class DockerCli:
             created=str(raw.get("Created", "")),
             network_mode=str(host.get("NetworkMode", "")),
             networks=networks,
+            started_at=str(state.get("StartedAt", "")),
+            health=str((state.get("Health") or {}).get("Status", ""))
+            if isinstance(state.get("Health"), dict)
+            else "",
         )
 
     def _verify_created_container(self, spec: ContainerSpec) -> None:
@@ -572,6 +619,34 @@ class DockerCli:
             "no-new-privileges is missing",
         )
         expect(config.get("User") == f"{spec.uid}:{spec.gid}", "container user was changed")
+        health_raw = config.get("Healthcheck")
+        health: dict[str, Any] = health_raw if isinstance(health_raw, dict) else {}
+        if spec.healthcheck is None:
+            expect(not health.get("Test"), "a healthcheck was added")
+        else:
+            test = health.get("Test") or []
+            expect(
+                list(test[:1]) == ["CMD-SHELL"]
+                and len(test) > 1
+                and str(test[1]) == spec.healthcheck.command,
+                "healthcheck command was changed",
+            )
+            expect(
+                health.get("Interval") == _duration_ns(spec.healthcheck.interval),
+                "healthcheck interval was changed",
+            )
+            expect(
+                health.get("Timeout") == _duration_ns(spec.healthcheck.timeout),
+                "healthcheck timeout was changed",
+            )
+            expect(
+                health.get("Retries") == spec.healthcheck.retries,
+                "healthcheck retries were changed",
+            )
+            expect(
+                health.get("StartPeriod") == _duration_ns(spec.healthcheck.start_period),
+                "healthcheck start period was changed",
+            )
         expect(str(raw.get("Name", "")).lstrip("/") == spec.name, "container name was changed")
         expect(config.get("Image") == spec.image, "container image was changed")
         tmpfs_raw = host.get("Tmpfs")
@@ -760,18 +835,44 @@ class DockerCli:
                 continue
             if not isinstance(raw, dict):
                 continue
+            status = str(raw.get("Status", ""))
             containers.append(
                 ContainerInfo(
                     id=str(raw.get("ID", "")),
                     name=str(raw.get("Names", "")),
                     image=str(raw.get("Image", "")),
                     state=str(raw.get("State", "")),
-                    status=str(raw.get("Status", "")),
+                    status=status,
+                    health=_health_from_status(status),
                     labels=parse_labels(raw.get("Labels")),
                     created=str(raw.get("CreatedAt", "")),
                 )
             )
         return containers
+
+    def container_stats(self, name: str) -> ContainerStats:
+        """Return one read-only stats sample; never mutates the container."""
+
+        result = self._check(
+            ["stats", "--no-stream", "--format", "{{json .}}", name],
+            timeout=self.settings.timeout_seconds,
+        )
+        try:
+            raw = json.loads(result.stdout.strip().splitlines()[-1])
+        except (IndexError, json.JSONDecodeError) as exc:
+            raise ContainerError(f"cannot parse docker stats output for {name}") from exc
+        if not isinstance(raw, dict):
+            raise ContainerError(f"unexpected docker stats output for {name}")
+        return ContainerStats(
+            name=str(raw.get("Name", name)),
+            cpu_percent=_percent(raw.get("CPUPerc")),
+            memory_usage=str(raw.get("MemUsage", "")).split("/")[0].strip(),
+            memory_limit=str(raw.get("MemUsage", "")).partition("/")[2].strip(),
+            memory_percent=_percent(raw.get("MemPerc")),
+            network_io=str(raw.get("NetIO", "")),
+            block_io=str(raw.get("BlockIO", "")),
+            pids=_int(raw.get("PIDs")),
+        )
 
     def container_logs(self, name: str, tail: int = 200) -> str:
         if tail <= 0:

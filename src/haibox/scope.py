@@ -275,3 +275,126 @@ def load_scope(path: Path) -> Scope:
 
 def scope_to_json(scope: Scope) -> str:
     return json.dumps(scope.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
+
+
+@dataclass(frozen=True)
+class ScopeValidation:
+    """Result of compiling a scope before it is written.
+
+    ``normalised`` is the canonical form: entries are trimmed, addresses are
+    canonicalised, and duplicates are dropped.  Writing only the normalised
+    form keeps the on-disk file identical to what the matcher compiles.
+    """
+
+    errors: tuple[str, ...]
+    warnings: tuple[str, ...]
+    normalised: Scope
+
+    @property
+    def valid(self) -> bool:
+        return not self.errors
+
+
+def _normalise_entries(field: str, entries: list[str]) -> tuple[list[str], list[str], list[str]]:
+    normalised: list[str] = []
+    errors: list[str] = []
+    warnings: list[str] = []
+    seen: dict[tuple[str, str, int | None], str] = {}
+    for entry in entries:
+        try:
+            rule = _rule_from_entry(entry)
+        except ScopeError as exc:
+            errors.append(f"{field}: {entry!r}: {exc}")
+            continue
+        key = (rule.kind, rule.host, rule.port)
+        previous = seen.get(key)
+        if previous is not None:
+            warnings.append(f"{field}: {entry!r} duplicates {previous!r}")
+            continue
+        seen[key] = entry
+        canonical = rule.host
+        if rule.kind == "network" and rule.network is not None:
+            canonical = str(rule.network)
+        elif rule.port is not None:
+            canonical = f"{canonical}:{rule.port}" if rule.kind in ("ip", "hostname") else canonical
+        normalised.append(canonical)
+    return normalised, errors, warnings
+
+
+def validate_scope(scope: Scope, *, allow_empty: bool = False) -> ScopeValidation:
+    """Compile every entry and report what the matcher would reject later.
+
+    Structural ``Scope`` validation only trims strings; entries are compiled
+    when a target is matched.  A scope file that loads but does not compile
+    therefore fails closed and silently denies every target, which is why a
+    write path has to compile it first.
+    """
+
+    allowed, allowed_errors, allowed_warnings = _normalise_entries("allowed", scope.allowed)
+    excluded, excluded_errors, excluded_warnings = _normalise_entries(
+        "excluded", scope.excluded
+    )
+    errors = [*allowed_errors, *excluded_errors]
+    warnings = [*allowed_warnings, *excluded_warnings]
+    if not allowed and not allow_empty and not allowed_errors:
+        errors.append("allowed: scope has no allowed targets, so everything is denied")
+    notes = scope.notes.strip()
+    normalised = Scope(
+        allowed=allowed,
+        excluded=excluded,
+        allowed_ports=scope.allowed_ports,
+        notes=notes,
+    )
+    excluded_rules = [_rule_from_entry(entry) for entry in excluded]
+    for entry in allowed:
+        rule = _rule_from_entry(entry)
+        target = ParsedTarget(host=rule.host, port=rule.port)
+        if any(_exclusion_matches(item, target) for item in excluded_rules):
+            warnings.append(f"allowed: {entry!r} is unreachable: an exclusion wins")
+    return ScopeValidation(
+        errors=tuple(errors), warnings=tuple(warnings), normalised=normalised
+    )
+
+
+@dataclass(frozen=True)
+class ScopeDiff:
+    added: tuple[str, ...]
+    removed: tuple[str, ...]
+    added_ports: tuple[int, ...]
+    removed_ports: tuple[int, ...]
+    notes_changed: bool
+
+    @property
+    def changed(self) -> bool:
+        return bool(
+            self.added
+            or self.removed
+            or self.added_ports
+            or self.removed_ports
+            or self.notes_changed
+        )
+
+
+def diff_scopes(current: Scope, proposed: Scope) -> ScopeDiff:
+    """Compare two scopes after compiling them to their normalised form."""
+
+    def entries(scope: Scope) -> tuple[set[str], set[str]]:
+        allowed, errors, _ = _normalise_entries("allowed", scope.allowed)
+        excluded, _, _ = _normalise_entries("excluded", scope.excluded)
+        if errors:
+            raise ScopeError(errors[0])
+        return set(allowed), set(excluded)
+
+    current_allowed, current_excluded = entries(current)
+    proposed_allowed, proposed_excluded = entries(proposed)
+    current_ports = set(current.allowed_ports)
+    proposed_ports = set(proposed.allowed_ports)
+    return ScopeDiff(
+        added=tuple(sorted(proposed_allowed - current_allowed))
+        + tuple(sorted(proposed_excluded - current_excluded)),
+        removed=tuple(sorted(current_allowed - proposed_allowed))
+        + tuple(sorted(current_excluded - proposed_excluded)),
+        added_ports=tuple(sorted(proposed_ports - current_ports)),
+        removed_ports=tuple(sorted(current_ports - proposed_ports)),
+        notes_changed=current.notes.strip() != proposed.notes.strip(),
+    )
