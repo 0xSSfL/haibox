@@ -39,10 +39,13 @@ uv run haibox doctor
 - `make install` runs `uv sync --extra dev` without `--locked`; prefer the
   locked command for reproducible environments.
 - `make check` is the local gate; no pull request runs it. There is no
-  pre-commit config. Two workflows exist: `.github/workflows/pages.yml` builds
-  the docs site (`mkdocs build --strict`) on every push to `main`, and
-  `.github/workflows/release.yml` checks tag/version agreement, runs
-  `make check`, and publishes on a `v*` tag.
+  pre-commit config. Two workflows are checked in:
+  `.github/workflows/pages.yml` builds the docs site (`mkdocs build --strict`)
+  on every push to `main`, and `.github/workflows/release.yml` checks
+  tag/version agreement, runs `make check`, and publishes on a `v*` tag.
+  GitHub additionally runs CodeQL (default setup) and the Dependabot dependency
+  graph from outside the repository, so a pull request does get a security
+  scan — but still no test that runs the suite.
 - The CLI expects a dedicated `haibox` Docker context and refuses `default`;
   Docker Engine 28+ is required for the isolated gateway mode.
 - Root options such as `--json`, `--data-dir`, and `--config-dir` go before the
