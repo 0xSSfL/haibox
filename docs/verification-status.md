@@ -56,6 +56,7 @@ as working until the corresponding row has a recorded result.
 | Report scaffold | Implemented; unit tests cover scope drift, a broken audit chain, an empty evidence store, private file mode, and the missing-`pandoc` path |
 | Evidence search and tag filter | Implemented; metadata only, contents are not indexed |
 | Container stats and uptime | Implemented against the fake runtime; live endpoint unverified |
+| M3 clean-workstation lifecycle (host-side) | Verified 2026-11-17 by running the runbook end to end: `engagement init` with a frozen scope → `evidence add` → `scope validate` → `engagement export` → `import --check` on a second, empty data and config directory → `engagement import` → `evidence verify` (1 entry) → `audit verify --engagement` (3 entries) → `scope validate` → `report build`. Evidence file digests were identical on both sides, so the restore is byte-exact; no file surgery was needed. No Docker endpoint was involved, so the runtime half of the lifecycle is still unproven. |
 | Opt-in container health probe | Implemented in `ContainerSpec` (`--health-*`) and re-verified from `docker inspect`; scripted-runner tests cover the flags, the inspect comparison, and a changed-command rejection. Live endpoint unverified |
 | Evidence content search | Implemented (`search --contents`); capped per file, binary files skipped, no index |
 | Web Security Dockerfile + pinned tool manifest | Built and verified; scan gate open on dependency findings |
