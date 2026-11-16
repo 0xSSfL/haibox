@@ -23,7 +23,7 @@ import pytest
 
 from haibox.engagement import EngagementManager
 from haibox.errors import HAIBOXError
-from haibox.models import DockerSettings, Scope
+from haibox.models import DockerSettings, Healthcheck, Scope
 from haibox.paths import Paths
 from haibox.runtime.base import ExecResult
 from haibox.runtime.docker_cli import DockerCli
@@ -115,6 +115,60 @@ def test_container_isolation_shape(runtime: DockerCli, engagement) -> None:
             ["/bin/sh", "-c", host_only_script],
         )
         assert host_only.ok, "a host-only directory leaked into the container"
+    finally:
+        if runtime.inspect_container_optional(spec.name) is not None:
+            runtime.remove_container(spec.name, force=True)
+        if spec.network != "none" and runtime.network_exists(spec.network):
+            runtime.network_remove(spec.network)
+
+
+def test_health_probe_is_observable(runtime: DockerCli, engagement) -> None:
+    """The probe must reach Docker, and every read path must report it."""
+
+    manager, paths, created = engagement
+    spec = dataclasses.replace(
+        ContainerSpec.from_engagement(created, paths),
+        healthcheck=Healthcheck(
+            command="test -f /etc/os-release",
+            interval="2s",
+            timeout="2s",
+            retries=2,
+            start_period="1s",
+        ),
+    )
+    test_image = os.environ.get("HAIBOX_TEST_IMAGE")
+    if test_image:
+        spec = dataclasses.replace(
+            spec,
+            image=test_image,
+            labels={**spec.labels, "haibox.image": test_image},
+        )
+    if not runtime.image_exists(spec.image):
+        pytest.skip(
+            f"image {spec.image} is not present; build it or set HAIBOX_TEST_IMAGE "
+            "to an already-present image"
+        )
+
+    try:
+        runtime.create_container(spec)
+        runtime.start_container(spec.name)
+
+        deadline = time.monotonic() + 40
+        info = runtime.inspect_container(spec.name)
+        while time.monotonic() < deadline and info.health not in {"healthy", "unhealthy"}:
+            time.sleep(2)
+            info = runtime.inspect_container(spec.name)
+        assert info.health == "healthy", f"the probe settled on {info.health!r}"
+
+        stats = runtime.container_stats(spec.name)
+        assert stats.pids > 0, "the stats sample did not describe the runner"
+        assert info.uptime_seconds > 0, "uptime was not derived from StartedAt"
+
+        listed = {item.name: item for item in runtime.list_containers()}
+        assert listed[spec.name].health == "healthy", (
+            "container ps lost the health state; docker ps JSON has no health "
+            "field, so it has to come from the status text"
+        )
     finally:
         if runtime.inspect_container_optional(spec.name) is not None:
             runtime.remove_container(spec.name, force=True)

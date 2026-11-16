@@ -33,12 +33,30 @@ from haibox.utils.redact import redact_args, redact_text
 
 _NAME_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
 _NETWORK_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
+_HEALTH_IN_STATUS = re.compile(
+    r"\(((?:health: )?(?:healthy|unhealthy|starting))\)", re.I
+)
 
 
 def _optional_text(value: Any) -> str | None:
     if value is None or value == "":
         return None
     return str(value)
+
+
+def _health_from_status(status: str) -> str:
+    """Recover the health state Docker appends to the ``ps`` status text.
+
+    ``docker ps --format '{{json .}}'`` has no health field, but the rendered
+    status carries it: ``Up 2 minutes (healthy)``.  Only that wrapper is parsed,
+    so a status without a probe stays empty.
+    """
+
+    match = _HEALTH_IN_STATUS.search(status)
+    if match is None:
+        return ""
+    found = match.group(1).strip().lower()
+    return "starting" if found == "health: starting" else found
 
 
 def _duration_ns(value: str) -> int:
@@ -783,13 +801,15 @@ class DockerCli:
                 continue
             if not isinstance(raw, dict):
                 continue
+            status = str(raw.get("Status", ""))
             containers.append(
                 ContainerInfo(
                     id=str(raw.get("ID", "")),
                     name=str(raw.get("Names", "")),
                     image=str(raw.get("Image", "")),
                     state=str(raw.get("State", "")),
-                    status=str(raw.get("Status", "")),
+                    status=status,
+                    health=_health_from_status(status),
                     labels=parse_labels(raw.get("Labels")),
                     created=str(raw.get("CreatedAt", "")),
                 )

@@ -133,3 +133,20 @@ def test_inspect_parses_the_health_status() -> None:
     )
 
     assert parsed.health == "unhealthy"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("Up 2 minutes (healthy)", "healthy"),
+        ("Up 2 minutes (unhealthy)", "unhealthy"),
+        ("Up 4 seconds (health: starting)", "starting"),
+        ("Up 2 minutes", ""),
+        ("Exited (0) 3 seconds ago", ""),
+        ("Up 2 minutes (Paused)", ""),
+    ],
+)
+def test_ps_parses_health_from_the_status_text(status: str, expected: str) -> None:
+    from haibox.runtime.docker_cli import _health_from_status
+
+    assert _health_from_status(status) == expected

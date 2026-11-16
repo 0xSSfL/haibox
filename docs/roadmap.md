@@ -179,13 +179,16 @@ scope file.
       permission migration, not re-keying.
 
 **Status (2026-11-17):** six of seven items are delivered with unit coverage and
-the check gate passes. The host-only exit criterion was exercised end to end
-against the runbook: an engagement was created, exported, imported into an
-empty data and config directory, and then verified (evidence digests matched,
-the 3-entry audit chain validated, the scope still validated, a report was
-built) with no file surgery. No Docker endpoint was involved, so the runtime
-half of the lifecycle is unproven, and `container stats` plus the health-probe
-check remain fake/scripted only.
+the check gate passes. The exit criterion has now been exercised end to end on
+both halves. Host side: create, export, import into an empty data and config
+directory, then verify — evidence digests matched, the audit chain validated,
+the scope still validated, a report was built. Runtime side, against the
+`haibox` Docker context (Engine 29.9.3): the restored engagement recreated its
+network and a runner with the frozen health probe, which reached `healthy`;
+`container ps` and `container stats` both reported it, and CLI cleanup left no
+container or network behind. That run found and fixed a real bug — `ps` never
+showed health because `docker ps` JSON has no health field. The only open item
+is the vault identity migration, which waits on M2.
 
 **Exit criteria:** complete engagement lifecycle can be executed, archived,
 restored, and verified on a clean workstation without manual database or file
