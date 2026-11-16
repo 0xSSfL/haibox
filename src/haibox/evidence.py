@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_hex
@@ -238,6 +239,30 @@ class EvidenceStore:
 
     def list(self) -> list[EvidenceEntry]:
         return self._entries()
+
+    def search(
+        self, query: str = "", tags: Sequence[str] | None = None
+    ) -> Sequence[EvidenceEntry]:
+        """Filter entries by a case-insensitive substring and required tags.
+
+        The search covers metadata only (id, original name, note, tags); file
+        contents stay on disk and are never indexed.
+        """
+
+        needle = query.strip().lower()
+        required: set[str] = {str(item).strip().lower() for item in tags or () if item.strip()}
+        matches: list[EvidenceEntry] = []
+        for entry in self._entries():
+            entry_tags: set[str] = {item.lower() for item in entry.tags}
+            if required and not required <= entry_tags:
+                continue
+            if not needle:
+                matches.append(entry)
+                continue
+            haystack = " ".join([entry.id, entry.original_name, entry.note, *entry.tags])
+            if needle in haystack.lower():
+                matches.append(entry)
+        return matches
 
     def get(self, evidence_id: str) -> EvidenceEntry:
         for entry in self._entries():

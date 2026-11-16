@@ -192,3 +192,30 @@ def test_evidence_root_symlink_is_rejected(tmp_path: Path) -> None:
         store.list()
     with pytest.raises(EvidenceError):
         store.verify()
+
+
+def test_search_matches_metadata_and_tags(tmp_path: Path) -> None:
+    source = tmp_path / "capture.pcap"
+    source.write_text("bytes\n", encoding="utf-8")
+    store = EvidenceStore(tmp_path / "evidence")
+    entry = store.add(source, note="DNS capture from the lab", tags=["dns", "lab"])
+    other_source = tmp_path / "notes.txt"
+    other_source.write_text("text\n", encoding="utf-8")
+    store.add(other_source, note="handwritten")
+
+    assert [item.id for item in store.search("dns")] == [entry.id]
+    assert [item.id for item in store.search("CAPTURE")] == [entry.id]
+    assert [item.id for item in store.search(tags=["lab"])] == [entry.id]
+    assert store.search(tags=["lab", "dns"])[0].id == entry.id
+    assert store.search(tags=["lab", "missing"]) == []
+    assert len(store.search()) == 2
+
+
+def test_search_never_reads_file_contents(tmp_path: Path) -> None:
+    source = tmp_path / "blob.bin"
+    source.write_text("secret-inside-the-file\n", encoding="utf-8")
+    store = EvidenceStore(tmp_path / "evidence")
+    store.add(source, note="opaque")
+
+    assert store.search("secret-inside-the-file") == []
+    assert len(store.search("opaque")) == 1

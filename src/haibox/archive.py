@@ -1,0 +1,458 @@
+"""Portable engagement archives.
+
+An archive is a gzip-compressed tar carrying a ``manifest.json`` member that
+records every other member's path, size, mode, and SHA-256, plus the head of
+the engagement audit chain.  Import verifies the manifest, the checksums, and
+the chain before a single byte reaches the engagement directory, so a truncated
+or edited archive fails closed instead of producing a half-restored engagement.
+
+Secrets are host-only data.  They are excluded unless the caller opts in, and
+the manifest records the choice.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import tarfile
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import yaml
+
+from haibox.audit import AuditLog
+from haibox.errors import ArchiveError, EngagementError
+from haibox.paths import Paths, validate_engagement_id
+from haibox.utils.time import iso_now
+from haibox.version import __version__
+
+ARCHIVE_API_VERSION = "haibox-archive/v1"
+MANIFEST_NAME = "manifest.json"
+_REQUIRED_MEMBERS = ("engagement.yaml", "scope.json")
+
+# Directories that are archived.  Anything else in the engagement directory
+# (including a stale temporary file) is left behind on purpose.
+_INCLUDED_DIRS = ("workspace", "evidence", "reports")
+_INCLUDED_FILES = ("engagement.yaml", "scope.json", "audit.jsonl")
+
+
+@dataclass(frozen=True)
+class ArchiveManifest:
+    api_version: str
+    engagement_id: str
+    engagement_name: str
+    exported_at: str
+    haibox_version: str
+    includes_secrets: bool
+    audit_entries: int
+    audit_last_hash: str
+    files: tuple[dict[str, Any], ...]
+
+
+@dataclass(frozen=True)
+class ArchiveReport:
+    engagement_id: str
+    path: Path
+    files: int
+    size: int
+    sha256: str
+    includes_secrets: bool
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sha256_stream(handle: Any) -> str:
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _safe_relative(value: str) -> str:
+    """Reject member paths that could escape the engagement directory."""
+
+    if not value or value.startswith("/") or "\\" in value:
+        raise ArchiveError(f"unsafe archive member path: {value!r}")
+    pure = PurePosixPath(value)
+    if pure.as_posix() != value:
+        raise ArchiveError(f"archive member path is not normalised: {value!r}")
+    if ".." in pure.parts or "." in pure.parts:
+        raise ArchiveError(f"archive member path escapes the directory: {value!r}")
+    return value
+
+
+def _mode(value: Any) -> int:
+    """Coerce a stored mode, defaulting to 0600 for anything unusable."""
+
+    try:
+        mode = int(value)
+    except (TypeError, ValueError):
+        return 0o600
+    return mode & 0o777 if mode else 0o600
+
+
+def _collect(root: Path, *, include_secrets: bool) -> list[tuple[str, Path]]:
+    """Return ``(member name, source path)`` pairs in a stable order."""
+
+    if root.is_symlink():
+        raise ArchiveError(f"engagement directory must not be a symbolic link: {root}")
+    if not root.is_dir():
+        raise EngagementError(f"engagement not found: {root.name}")
+
+    members: list[tuple[str, Path]] = []
+    for name in _INCLUDED_FILES:
+        path = root / name
+        if path.is_symlink():
+            raise ArchiveError(f"archive member must not be a symbolic link: {name}")
+        if path.is_file():
+            members.append((name, path))
+    if include_secrets:
+        path = root / "secrets.json"
+        if path.is_symlink():
+            raise ArchiveError("secrets.json must not be a symbolic link")
+        if path.is_file():
+            members.append(("secrets.json", path))
+
+    for directory in _INCLUDED_DIRS:
+        base = root / directory
+        if base.is_symlink():
+            raise ArchiveError(f"{directory} must not be a symbolic link")
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                raise ArchiveError(f"archive member must not be a symbolic link: {relative}")
+            if path.is_dir():
+                continue
+            if not path.is_file():
+                raise ArchiveError(f"archive member is not a regular file: {relative}")
+            members.append((_safe_relative(relative), path))
+    return members
+
+
+def export_engagement(
+    paths: Paths,
+    engagement_id: str,
+    *,
+    destination: Path | None = None,
+    include_secrets: bool = False,
+) -> ArchiveReport:
+    """Write an engagement archive and return its report."""
+
+    root = paths.engagement_dir(engagement_id)
+    if not (root / "engagement.yaml").is_file():
+        raise EngagementError(f"engagement not found: {engagement_id}")
+    raw = yaml.safe_load((root / "engagement.yaml").read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise EngagementError(f"invalid engagement file for {engagement_id}")
+    name = str(raw.get("name", engagement_id))
+    status = str(raw.get("status", "active"))
+
+    log = AuditLog(paths.engagement_audit_file(engagement_id))
+    verification = log.verify() if log.read() else None
+    audit_entries = verification.entries if verification else 0
+    audit_last_hash = verification.last_hash if verification else "0" * 64
+
+    members = _collect(root, include_secrets=include_secrets)
+    if not any(name == "engagement.yaml" for name, _ in members):
+        raise ArchiveError("engagement file is not readable")
+
+    manifest: dict[str, Any] = {
+        "api_version": ARCHIVE_API_VERSION,
+        "engagement_id": engagement_id,
+        "engagement_name": name,
+        "engagement_status": status,
+        "exported_at": iso_now(),
+        "haibox_version": __version__,
+        "includes_secrets": include_secrets,
+        "audit": {"entries": audit_entries, "last_hash": audit_last_hash},
+        "files": [],
+    }
+
+    paths.archives_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = destination or (
+        paths.archives_dir / f"{engagement_id}-{iso_now().replace(':', '')}.tar.gz"
+    )
+    target = target.expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    fd, temp_name = tempfile.mkstemp(prefix=".archive-", suffix=".tar.gz", dir=target.parent)
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle, tarfile.open(
+            fileobj=handle, mode="w:gz", format=tarfile.PAX_FORMAT
+        ) as tar:
+            # The manifest is written last because it records the digests of
+            # the members that precede it.
+            manifest_tar = tarfile.TarInfo(MANIFEST_NAME)
+            for member_name, source in members:
+                info = tar.gettarinfo(str(source), arcname=member_name)
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                # Preserve the mode: evidence is stored read-only (0400) and a
+                # restore that made it writable again would fail verification.
+                mode = source.stat().st_mode & 0o777 or 0o600
+                info.mode = mode
+                with source.open("rb") as source_handle:
+                    tar.addfile(info, source_handle)
+                manifest["files"].append(
+                    {
+                        "path": member_name,
+                        "size": info.size,
+                        "mode": mode,
+                        "sha256": _sha256_file(source),
+                    }
+                )
+            manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+            manifest_tar.size = len(manifest_bytes)
+            manifest_tar.mode = 0o600
+            manifest_tar.uid = manifest_tar.gid = 0
+            manifest_tar.uname = manifest_tar.gname = ""
+            tar.addfile(manifest_tar, io.BytesIO(manifest_bytes))
+        temp.chmod(0o600)
+        temp.replace(target)
+    except OSError as exc:
+        temp.unlink(missing_ok=True)
+        raise ArchiveError(f"cannot write archive {target}: {exc}") from exc
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
+
+    size = sum(int(item["size"]) for item in manifest["files"])
+    return ArchiveReport(
+        engagement_id=engagement_id,
+        path=target,
+        files=len(manifest["files"]),
+        size=size,
+        sha256=_sha256_file(target),
+        includes_secrets=include_secrets,
+    )
+
+
+def _load_manifest(archive: Path) -> tuple[ArchiveManifest, tarfile.TarFile]:
+    try:
+        # The caller owns the handle so it can read every member in one pass.
+        tar = tarfile.open(archive, mode="r:gz")  # noqa: SIM115
+    except (OSError, tarfile.TarError) as exc:
+        raise ArchiveError(f"cannot open archive {archive}: {exc}") from exc
+    try:
+        member = tar.getmember(MANIFEST_NAME)
+    except KeyError as exc:
+        tar.close()
+        raise ArchiveError(f"archive {archive} has no {MANIFEST_NAME}") from exc
+    handle = tar.extractfile(member)
+    if handle is None:
+        tar.close()
+        raise ArchiveError(f"archive {archive} has an unreadable manifest")
+    try:
+        raw = json.loads(handle.read().decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        tar.close()
+        raise ArchiveError(f"archive manifest is not valid JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        tar.close()
+        raise ArchiveError("archive manifest must be a JSON object")
+    if raw.get("api_version") != ARCHIVE_API_VERSION:
+        tar.close()
+        raise ArchiveError(
+            f"unsupported archive version {raw.get('api_version')!r}; "
+            f"expected {ARCHIVE_API_VERSION}"
+        )
+    try:
+        engagement_id = validate_engagement_id(str(raw.get("engagement_id", "")))
+    except EngagementError as exc:
+        tar.close()
+        raise ArchiveError(str(exc)) from exc
+    files_raw = raw.get("files")
+    if not isinstance(files_raw, list):
+        tar.close()
+        raise ArchiveError("archive manifest has no file list")
+    files: list[dict[str, Any]] = []
+    for item in files_raw:
+        if not isinstance(item, dict):
+            tar.close()
+            raise ArchiveError("archive manifest has an invalid file entry")
+        path = _safe_relative(str(item.get("path", "")))
+        files.append(
+            {
+                "path": path,
+                "size": int(item.get("size", -1)),
+                "mode": _mode(item.get("mode")),
+                "sha256": str(item.get("sha256", "")),
+            }
+        )
+    audit_raw = raw.get("audit")
+    audit: dict[str, Any] = audit_raw if isinstance(audit_raw, dict) else {}
+    manifest = ArchiveManifest(
+        api_version=ARCHIVE_API_VERSION,
+        engagement_id=engagement_id,
+        engagement_name=str(raw.get("engagement_name", engagement_id)),
+        exported_at=str(raw.get("exported_at", "")),
+        haibox_version=str(raw.get("haibox_version", "")),
+        includes_secrets=bool(raw.get("includes_secrets", False)),
+        audit_entries=int(audit.get("entries", 0)),
+        audit_last_hash=str(audit.get("last_hash", "")),
+        files=tuple(files),
+    )
+    return manifest, tar
+
+
+def verify_archive(archive: Path) -> ArchiveManifest:
+    """Verify the manifest, every checksum, and the audit chain."""
+
+    archive = archive.expanduser()
+    if archive.is_symlink():
+        raise ArchiveError(f"archive must not be a symbolic link: {archive}")
+    if not archive.is_file():
+        raise ArchiveError(f"archive not found: {archive}")
+    manifest, tar = _load_manifest(archive)
+    try:
+        listed = {item["path"] for item in manifest.files}
+        for required in _REQUIRED_MEMBERS:
+            if required not in listed:
+                raise ArchiveError(f"archive is missing {required}")
+        for item in manifest.files:
+            path = item["path"]
+            try:
+                member = tar.getmember(path)
+            except KeyError as exc:
+                raise ArchiveError(f"archive is missing member {path}") from exc
+            handle = tar.extractfile(member)
+            if handle is None:
+                raise ArchiveError(f"archive member {path} is not a regular file")
+            digest = _sha256_stream(handle)
+            if digest != item["sha256"]:
+                raise ArchiveError(f"archive member {path} failed its SHA-256 check")
+            if member.size != item["size"]:
+                raise ArchiveError(f"archive member {path} has an unexpected size")
+        with tempfile.TemporaryDirectory(prefix="haibox-verify-") as temp_dir:
+            log_path = Path(temp_dir) / "audit.jsonl"
+            if manifest.audit_entries:
+                audit_handle = tar.extractfile("audit.jsonl")
+                if audit_handle is None:
+                    raise ArchiveError("archive is missing its audit log")
+                log_path.write_bytes(audit_handle.read())
+            verification = AuditLog(log_path).verify()
+            if manifest.audit_entries and not verification.valid:
+                raise ArchiveError(f"archive audit chain is broken: {verification.error}")
+            if verification.entries != manifest.audit_entries:
+                raise ArchiveError("archive audit entry count does not match its manifest")
+            if manifest.audit_entries and verification.last_hash != manifest.audit_last_hash:
+                raise ArchiveError("archive audit chain head does not match its manifest")
+    finally:
+        tar.close()
+    return manifest
+
+
+def import_engagement(
+    paths: Paths,
+    archive: Path,
+    *,
+    as_id: str | None = None,
+    force: bool = False,
+    check_only: bool = False,
+) -> ArchiveReport:
+    """Verify an archive and restore it under a fresh engagement directory."""
+
+    manifest = verify_archive(archive)
+    engagement_id = validate_engagement_id(as_id or manifest.engagement_id)
+    if check_only:
+        return ArchiveReport(
+            engagement_id=engagement_id,
+            path=archive.expanduser(),
+            files=len(manifest.files),
+            size=sum(int(item["size"]) for item in manifest.files),
+            sha256=_sha256_file(archive.expanduser()),
+            includes_secrets=manifest.includes_secrets,
+        )
+
+    paths.ensure()
+    root = paths.engagement_dir(engagement_id)
+    if root.exists() and not force:
+        raise ArchiveError(
+            f"engagement {engagement_id} already exists; pass --as with another id "
+            "or --force to replace it"
+        )
+
+    staging = paths.engagements_dir / f".import-{engagement_id}"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True, mode=0o700)
+
+    _, tar = _load_manifest(archive.expanduser())
+    try:
+        for item in manifest.files:
+            handle = tar.extractfile(item["path"])
+            if handle is None:
+                raise ArchiveError(f"archive member {item['path']} is not a regular file")
+            destination = staging / item["path"]
+            destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                shutil.copyfileobj(handle, out)
+            destination.chmod(int(item["mode"]))
+    finally:
+        tar.close()
+
+    if engagement_id != manifest.engagement_id:
+        _rewrite_id(staging / "engagement.yaml", engagement_id)
+    for directory in ("workspace", "evidence", "reports"):
+        (staging / directory).mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    if root.exists():
+        shutil.rmtree(root)
+    staging.replace(root)
+
+    renamed = engagement_id != manifest.engagement_id
+    AuditLog(paths.logs_dir / "audit.jsonl").append(
+        "engagement.imported",
+        engagement=engagement_id,
+        data={
+            "source": str(archive.expanduser()),
+            "sha256": _sha256_file(archive.expanduser()),
+            "renamed": renamed,
+            "replaced": force,
+            "files": len(manifest.files),
+        },
+    )
+    AuditLog(paths.engagement_audit_file(engagement_id)).append(
+        "engagement.imported",
+        engagement=engagement_id,
+        data={"source": str(archive.expanduser()), "files": len(manifest.files)},
+    )
+    return ArchiveReport(
+        engagement_id=engagement_id,
+        path=archive.expanduser(),
+        files=len(manifest.files),
+        size=sum(int(item["size"]) for item in manifest.files),
+        sha256=_sha256_file(archive.expanduser()),
+        includes_secrets=manifest.includes_secrets,
+    )
+
+
+def _rewrite_id(engagement_file: Path, engagement_id: str) -> None:
+    raw = yaml.safe_load(engagement_file.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ArchiveError("restored engagement file is not a mapping")
+    raw["id"] = engagement_id
+    runtime = raw.get("runtime")
+    if isinstance(runtime, dict):
+        runtime["container_name"] = f"haibox-{engagement_id}"
+        if runtime.get("network_name") not in (None, "none"):
+            runtime["network_name"] = f"haibox-{engagement_id}-net"
+    engagement_file.write_text(
+        yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
+    engagement_file.chmod(0o600)

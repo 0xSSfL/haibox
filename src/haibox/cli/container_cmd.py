@@ -179,6 +179,63 @@ def container_ps(
     ui.get_console().print(table)
 
 
+@container_app.command("stats")
+def container_stats(
+    ctx: typer.Context,
+    engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
+) -> None:
+    """Show one read-only resource sample and the uptime of the runner.
+
+    This never changes the container shape: it is ``docker stats`` plus the
+    start time from ``docker inspect``.
+    """
+
+    obj = get_context(ctx)
+    engagement = _engagement(obj, engagement_id)
+    runtime = obj.get_runtime()
+    name = _spec(obj, engagement).name
+    info = runtime.inspect_container(name)
+    stats = runtime.container_stats(name)
+    uptime = info.uptime_seconds
+    payload = {
+        "container": name,
+        "state": info.state,
+        "uptime_seconds": uptime,
+        "cpu_percent": stats.cpu_percent,
+        "memory": f"{stats.memory_usage} / {stats.memory_limit}",
+        "memory_percent": stats.memory_percent,
+        "network_io": stats.network_io,
+        "block_io": stats.block_io,
+        "pids": stats.pids,
+    }
+    obj.audit("container.stats", engagement=engagement.id, data={"name": name})
+    if obj.json_output:
+        ui.console.print_json(json.dumps(payload, sort_keys=True))
+        return
+    table = Table(box=box.ROUNDED, border_style="haibox.border", show_header=False)
+    table.add_column("Field", style="haibox.key")
+    table.add_column("Value")
+    for key in sorted(payload):
+        value = payload[key]
+        if key == "uptime_seconds":
+            value = _duration(int(value)) if value is not None else "not running"
+        table.add_row(escape(str(key)), escape(str(value)))
+    ui.get_console().print(table)
+
+
+def _duration(seconds: int) -> str:
+    minutes, rest = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    if days:
+        return f"{days}d {hours}h {minutes}m"
+    if hours:
+        return f"{hours}h {minutes}m {rest}s"
+    if minutes:
+        return f"{minutes}m {rest}s"
+    return f"{rest}s"
+
+
 @container_app.command("inspect")
 def container_inspect(
     ctx: typer.Context,

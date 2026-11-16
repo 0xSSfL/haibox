@@ -15,7 +15,13 @@ from typing import Any
 
 from haibox.errors import ContainerError, RuntimeFailure
 from haibox.models import NetworkProfile, Scope
-from haibox.runtime.base import ContainerInfo, ExecResult, ExecStream, ImageInfo
+from haibox.runtime.base import (
+    ContainerInfo,
+    ContainerStats,
+    ExecResult,
+    ExecStream,
+    ImageInfo,
+)
 from haibox.runtime.process import ProcessResult, ProcessStream
 from haibox.runtime.spec import ContainerSpec
 from haibox.runtime.vpn_spec import VpnGatewaySpec
@@ -175,6 +181,20 @@ class FakeRuntime:
     def list_containers(self, all: bool = True) -> list[ContainerInfo]:
         self._record("list_containers", all)
         return list(self.containers.values())
+
+    def container_stats(self, name: str) -> ContainerStats:
+        self._record("container_stats", name)
+        self._container(name)
+        return ContainerStats(
+            name=name,
+            cpu_percent=1.5,
+            memory_usage="10MiB",
+            memory_limit="2GiB",
+            memory_percent=0.5,
+            network_io="1kB / 2kB",
+            block_io="0B / 0B",
+            pids=3,
+        )
 
     def container_logs(self, name: str, tail: int = 200) -> str:
         self._record("container_logs", name, tail)

@@ -16,7 +16,7 @@ from pydantic import ValidationError as PydanticValidationError
 from haibox.audit import AuditLog
 from haibox.errors import EngagementError
 from haibox.models import Engagement, Profile, ResourceLimits, RuntimeSettings, Scope
-from haibox.paths import Paths
+from haibox.paths import Paths, validate_engagement_id
 from haibox.profiles import load_profile
 from haibox.scope import load_scope, scope_to_json
 from haibox.utils.time import utc_now
@@ -204,8 +204,15 @@ class EngagementManager:
             return []
         engagements: list[Engagement] = []
         for path in sorted(self.paths.engagements_dir.iterdir()):
-            if path.is_dir() and (path / "engagement.yaml").is_file():
-                engagements.append(self.load(path.name))
+            if not path.is_dir() or not (path / "engagement.yaml").is_file():
+                continue
+            # A leftover import staging directory (``.import-<id>``) is a valid
+            # directory but not a valid identifier, so it must not be listed.
+            try:
+                validate_engagement_id(path.name)
+            except EngagementError:
+                continue
+            engagements.append(self.load(path.name))
         return engagements
 
     def current(self) -> Engagement | None:
