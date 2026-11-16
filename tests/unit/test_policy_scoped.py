@@ -123,9 +123,16 @@ class TestNetworkRules:
     def test_rejecting_hostnames_raises_with_an_explanation(self) -> None:
         with pytest.raises(ScopeError) as excinfo:
             network_rules(_scope(allowed=["example.com"]), reject_hostnames=True)
-        message = str(excinfo.value)
-        assert "example.com" in message
-        assert "isolated profile" in message
+        # Compare the whole message: a substring check on a host-name lookalike
+        # is both weaker and the shape CodeQL reports as incomplete URL
+        # sanitization.
+        assert str(excinfo.value) == (
+            "the scope contains entries that cannot be enforced at the network "
+            "layer: 'example.com'. A host name is resolved at scan time, so the "
+            "runner could reach whatever address it resolves to. Resolve the "
+            "names to addresses and pin them in the scope file, or use the "
+            "isolated profile where the scope stays advisory."
+        )
 
     def test_rejecting_hostname_exclusions_raises(self) -> None:
         with pytest.raises(ScopeError, match="evil.example"):
