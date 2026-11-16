@@ -56,7 +56,13 @@ whose only route is a controlled gateway that enforces the engagement scope.
 ## Implementation note
 
 ADR-0012 records the root causes found in the implementation investigation and
-the enforcement model that was built: a per-engagement runner network whose
-only route is a managed policy gateway, a host-side input rule that closes the
-host-bound path, and verification of the applied policy before a runner is
-created.
+the enforcement model that was built. That model differs from the design above:
+the policy gateway could not be implemented, because Docker's IPAM gateway
+address belongs to the host bridge and a container cannot take it, and an
+`--internal` network leaves the runner with no default route at all. What was
+built instead is a per-engagement runner network with **no** route off its own
+segment, a host-side `input` rule that closes the host-bound path, a `forward`
+chain that carries the scope allowlist, and verification of the applied policy
+before a runner is created. The consequence is recorded there: `scoped` has no
+external egress, so the authorized-external-target goal of this ADR is **not**
+met and remains open work.

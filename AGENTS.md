@@ -65,10 +65,18 @@ uv run haibox doctor
   are validated before any path is built.
 - The default network profile is `isolated` (Docker isolated gateway mode). The
   legacy `internal` profile is removed; do not reintroduce it.
-- As of this tree, `scoped` is a prototype, not working scope enforcement:
-  nftables only hooks `forward`, so host services and Docker embedded DNS are
-  not covered, and there are no negative integration tests. Do not claim
-  network-enforced scope until those exist.
+- `scoped` has structural enforcement, not full scope enforcement: the runner
+  network is created `--internal` with Docker's `isolated` gateway mode, so a
+  runner has no default route and no host-bound path; a per-engagement nftables
+  table adds an `input` drop for host-bound traffic plus a `forward` allowlist
+  and is verified before a runner starts. The gaps must be stated plainly in
+  any claim: **`scoped` provides no external egress at all** (it is strictly more
+  restrictive than the scope file), there is no policy gateway container (Docker
+  cannot make a container the IPAM gateway), and no negative integration test has
+  run because `nft` requires root — so Docker's own `FORWARD`/`MASQUERADE` rules
+  are not yet proven unable to accept what the engagement table drops. See
+  ADR-0012. Do not claim network-enforced scope on a real endpoint until those
+  tests exist and pass.
 - Every state-changing command needs an audit entry and a test. Do not claim a
   feature works until it has run against a real Docker endpoint and the result
   is recorded in `README.md` and `docs/verification-status.md`.

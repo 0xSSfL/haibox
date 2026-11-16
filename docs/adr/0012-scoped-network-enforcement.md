@@ -1,6 +1,9 @@
-# ADR-0012: Scoped network enforcement — host boundary and policy gateway
+# ADR-0012: Scoped network enforcement — host boundary
 
-- Status: Accepted; implemented in M2
+- Status: Accepted; implemented in M2. Enforcement is structural (no route off
+  the runner segment) plus a host-side policy the runner cannot start without.
+  Negative integration tests and a controlled egress path remain open (see
+  `docs/roadmap.md`).
 - Date: 2026-11-16
 - Related: ADR-0003 (scope enforcement layers), ADR-0010 (scoped connectivity
   profile), ADR-0008 (engagement network isolation), ADR-0009 (removal of the
@@ -55,99 +58,163 @@ enforced.
 7. **Nothing owned the runner's route.** The host was the router, so the
    enforcement point was one host table away from the host's other firewall
    state, and no component could assert "the runner's only route is the
-   gateway".
+   gateway". Docker bridge/IPAM semantics do not permit that assertion at all
+   (see *Correction after empirical testing*), so the decision below removes the
+   route instead: a `scoped` runner has no default route.
 8. **No negative test existed.** The integration suite proved that authorized
-   flows worked; nothing proved that an unauthorized one was blocked.
+   flows worked; nothing proved that an unauthorized one was blocked. This is
+   still open: the negative tests need a root-capable Docker host.
 
 ## Decision
 
-The `scoped` profile becomes a two-network boundary with a managed policy
-gateway, and the enforcement point moves out of the host's routing path into
-the gateway.
+The `scoped` profile is enforced on the host's packet path for the engagement
+bridge, with the scope compiled into one nftables table per engagement, and the
+runner refuses to start unless that policy is applied **and verified**.
+
+A per-engagement policy gateway container was the original plan. Disposable
+container tests on the real Docker endpoint proved it cannot be the runner's
+next hop (see *Correction after empirical testing* below), so the gateway
+container is **not** part of this decision. What is implemented is the host-side
+boundary plus an explicit refusal to start a scoped runner without it.
 
 ### Topology
 
 ```text
-runner (haibox-<id>-runner-net, default route → gateway)   gateway (haibox-scoped-gateway-<id>)
-   │                                                            │
-   │  L2 segment, dst = gateway IP                            │  forward: scope allowlist only
-   ▼                                                            ▼
-host bridge (host-side input protection)              haibox-<id>-egress-net (egress bridge)
+runner (haibox-<id>-net, --internal, no default route)
+   │  L2 segment; the only reachable peers are the engagement's own containers
+   ▼
+host bridge br-<id>  ──  inet haibox-<id>
+                          input:   drop everything from the runner bridge
+                          forward: scope allowlist, drop by default
 ```
 
-- The runner network is created with an explicit subnet and an explicit
-  `--gateway` address that is reserved for the gateway container. The runner's
-  default route is therefore the gateway, never the host bridge. The host
-  bridge address stays reachable only as an address, and the host-side policy
-  drops everything the runner sends to it.
-- The egress network is a separate labelled bridge with egress. Only the
-  gateway attaches to it; a runner is never attached to it.
-- The gateway is a container with a narrow capability set (`NET_ADMIN` only),
-  a read-only root filesystem, and the compiled ruleset mounted read-only. The
-  runner has no `NET_ADMIN`, no Docker socket, and no way to reach the
-  gateway's control plane.
+- The runner network is `--internal` with Docker's `isolated` gateway mode, so
+  the host has **no address** on the bridge and the runner has **no default
+  route**. Out-of-scope traffic has no path off the L2 segment; this is the
+  property that makes the block structural rather than rule-dependent.
+- Because there is no route, no traffic leaves the engagement, including
+  authorized external targets. `scoped` therefore currently means *strictly less
+  than* the scope file, never more: it cannot reach external addresses at all.
+  Providing controlled egress is separate work, and it must not be described as
+  done until a design that Docker bridge semantics actually permit has been
+  built and tested.
+- The host-side table remains the defence for the paths that do exist: host-bound
+  traffic from the engagement bridge (host services, the bridge address, Docker's
+  embedded DNS, the metadata address) is dropped in an `input` chain, and the
+  forward chain keeps the scope allowlist in place for any future egress path.
 
 ### Enforcement points
 
 | Layer | Where | Enforces |
 |---|---|---|
-| Kernel routing | runner network | the runner's only route is the gateway; no host default route exists |
-| Host input policy | `inet haibox-<id>` | host-bound traffic from the runner bridge (host services, loopback, link-local, metadata, DNS) is dropped |
-| Gateway forward policy | `inet haibox-scope` inside the gateway | only scope destinations, protocols and ports are forwarded; everything else is dropped, including the egress subnet |
-| Gateway input policy | `inet haibox-scope` inside the gateway | the gateway exposes no service; its input chain drops unsolicited traffic |
+| Kernel routing | runner network (`--internal`) | no default route, no host address on the bridge: no path off the segment |
+| Host input policy | `inet haibox-<id>` `input` | host-bound traffic from the runner bridge (host services, loopback, link-local, metadata, DNS) is dropped |
+| Host forward policy | `inet haibox-<id>` `forward` | `policy drop`; scope addresses/ports are accepted, exclusions dropped first |
 
 ### Rules
 
-- **Fail closed.** The gateway is created and verified *before* the runner. If
-  the ruleset cannot be loaded, if the verification fails, or if the gateway is
-  absent, the runner is not created. There is no fallback to bridge routing.
-- **Exclusions win.** Scope exclusions are compiled before the allowlist in
-  both layers.
-- **Empty scope permits no egress.** With no allowed entries the gateway
-  forwards nothing.
-- **Hostnames are rejected for scoped access.** The network layer cannot
-  enforce a name, and pinning a name to an address is not implemented. A
-  scoped engagement whose scope contains a hostname is refused with an
-  explanation instead of silently enforcing less than the file says.
-- **Revocation terminates flows.** Re-applying the policy flushes the
-  engagement's conntrack entries, so a flow to a destination that was just
-  excluded stops.
-- **Verification is part of applying.** After the ruleset is loaded, the table
-  is read back and its chain policies and rules are checked. A policy that
-  does not verify is a failure, not a warning.
+- **Fail closed.** The runner is not created unless the policy is applied *and*
+  the table is read back and verified. There is no fallback to bridge routing,
+  and the network is never created as a plain bridge.
+- **Exclusions win.** Scope exclusions are compiled before the allowlist.
+- **Empty scope permits no egress.** With no allowed entries nothing is accepted.
+- **Hostnames are rejected.** The network layer cannot enforce a name, and
+  address pinning is not implemented, so a scope containing a name-based entry is
+  refused rather than silently enforced in part.
+- **Reply traffic is scoped to the bridge.** The accept rule for established
+  flows is `oifname <bridge>`, not a blanket `ct state established accept`, so a
+  destination that was just revoked stops matching an accept rule.
+- **Verification is part of applying.** After loading, the table is read back and
+  its chains, drop policies and bridge coverage are checked. A policy that does
+  not verify is a failure, not a warning.
 - **The host firewall is untouched.** Each engagement owns one table
-  (`inet haibox-<id>`); teardown removes that table. No global flush, no
-  change to unrelated rules.
+  (`inet haibox-<id>`); teardown removes that table. No global flush, no change
+  to unrelated rules.
 
 ### Auditing
 
-Policy application, verification, update, denial and lifecycle events are
-recorded in the host-side audit log. The gateway writes denied-flow records to
-a host-only file with a bounded size and without payload capture; the host
-ingests them into the audit chain.
+Policy application, verification and lifecycle events are recorded in the
+host-side audit log. Per-flow denial logging is not implemented; when it is, it
+must be bounded and must not capture payloads.
+
+## Correction after empirical testing (2026-11-16)
+
+An earlier draft of this ADR claimed a policy gateway container would hold the
+runner's default route. Disposable-container tests on the real Docker endpoint
+disproved it. Recorded here rather than quietly edited, because the conclusion
+changes the design.
+
+### What the tests showed
+
+| Probe | Result |
+|---|---|
+| `network create --subnet A --gateway G`, then `run` on it | `default via G dev eth0` — the runner's default route is `G` |
+| who owns `G` on that network | the **host** bridge (`ip -4 addr show br-<id>` → `G/24`); `docker create --ip G` fails with *Address already in use* |
+| `network create --internal --subnet A --gateway G` | host has **no** address on the bridge, and the runner gets **no default route at all** — only `A dev eth0` |
+| `--internal` + `gateway_mode=isolated` | host has no address, so nothing is reachable except same-subnet peers (L2) |
+| runner → same-subnet peer container on an internal net | reachable (`PEER_REACHABLE`) |
+| `--sysctl net.ipv4.ip_forward=1` on a read-only container with `NET_ADMIN` | accepted |
+
+### Consequence
+
+Docker bridge/IPAM makes the runner's next hop either **the host bridge** or
+**nothing**. A container can never be the IPAM gateway, so "the runner's only
+route is the gateway container" is not achievable with Docker bridge networking.
+An `--internal` network gives no default route, which blocks out-of-scope traffic
+by construction but also blocks authorized external targets.
+
+The enforcement point that does work and can be verified from the host is the
+host's own packet path for the engagement bridge — which is what this ADR now
+decides. That keeps the host in the data path, an objection the "Alternatives
+considered" section raised. The objection stands: this is one host table away
+from unrestricted egress, and Docker's own `FORWARD` rules for the same bridge
+must not be able to accept what this table drops. Proving that ordering is a
+prerequisite for claiming enforcement, and it needs the negative integration
+tests plus a root-capable host to run them.
+
+Authorization semantics that hold today, stated plainly:
+
+- the runner has no route off its own L2 segment;
+- out-of-scope **addresses** are dropped at the network layer;
+- hostnames are unenforceable and refused for `scoped`;
+- a scope with no resolvable addresses permits no egress.
 
 ## Consequences
 
-- The `scoped` profile is no longer a prototype: an out-of-scope destination is
-  unreachable at the network level, and the negative integration tests prove
-  it.
-- The default profile is unchanged. `isolated` remains the default and is
-  unaffected by this ADR.
-- The gateway image is a catalog image with the same build, verify and scan
-  discipline as the other six.
-- The `scoped` profile requires explicit operator configuration: a scoped
-  engagement, a resolvable scope of addresses, and the gateway image.
-- Address pinning for hostnames is still not implemented. Hostname scopes stay
-  advisory-only for the `isolated` profile and are refused for `scoped`.
+- The host-bound bypass this ADR found is closed: traffic from the engagement
+  bridge to the host is dropped by a verified `input` chain, so host services,
+  the bridge address, Docker's embedded DNS and the metadata address are not
+  reachable from a runner.
+- A revoked or excluded destination stops matching an accept rule, because the
+  reply rule is scoped to the engagement bridge instead of accepting every
+  established flow.
+- The default profile is unchanged. `isolated` remains the default and the
+  recommended profile.
+- **`scoped` does not provide external egress.** It is strictly more restrictive
+  than `isolated`: a runner cannot reach an out-of-scope address, and it also
+  cannot reach an authorized external one. Operators who need external targets
+  must not treat `scoped` as the supported path yet.
+- Hostname scopes stay advisory-only for `isolated` and are refused for `scoped`.
+- This is **not** yet a complete ADR-0003 layer 4. The open items are recorded in
+  `docs/roadmap.md`: negative integration tests against a root-capable Docker
+  host, proof that Docker's own `FORWARD` rules cannot accept traffic this table
+  drops, and a controlled egress design that Docker bridge semantics permit.
 
 ## Alternatives considered
 
 - **Proxy HTTP through the gateway.** Rejected by ADR-0003: it fails for
   non-HTTP tools and does not cover raw sockets.
 - **Give the runner the host bridge as its gateway and filter on the host.**
-  Rejected: it keeps a single host table between the runner and unrestricted
-  egress, and it cannot express "the only route is the gateway".
+  Rejected at first because it cannot express "the only route is the gateway".
+  The empirical tests then showed no Docker bridge design *can* express that, so
+  this is what is implemented — with the limitation recorded above rather than
+  hidden.
+- **A gateway container as the runner's next hop.** Not implementable: the IPAM
+  gateway address belongs to the host bridge, and a container cannot take it
+  (*Address already in use*). On an `--internal` network there is no default
+  route at all. See *Correction after empirical testing*.
 - **TPROXY into the gateway.** Rejected for now: it preserves the original
   destination, but it needs `IP_TRANSPARENT` in the gateway and careful
-  conntrack handling, and it fails closed in a way that is hard to verify.
-  The gateway-as-router design achieves the same property without it.
+  conntrack handling, and it fails closed in a way that is hard to verify. It is
+  the most promising route to controlled egress if that work is picked up.
+

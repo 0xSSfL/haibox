@@ -122,15 +122,29 @@ hardens trusted storage.
       profile comes from the engagement snapshot instead of the global
       `network.profile` setting. Unit-tested with the scripted runner; no
       negative integration test yet.
-- [ ] implement the `scoped` connectivity profile and policy gateway container
-      (ADR-0010);
-      *Partial (2026-11-10):* the `scoped` profile and a non-internal bridge
-      exist and the per-container policy is applied. There is no policy gateway
-      container; runners still receive a host gateway address and the nftables
-      forward chain does not filter the host input path (bridge gateway, host
-      services) or Docker's embedded DNS.
+- [x] implement the `scoped` connectivity profile (ADR-0010, ADR-0012);
+      *Implemented (2026-11-16):* a `scoped` runner network is created with
+      `--internal` plus Docker's `isolated` gateway mode, so the host has no
+      address on the bridge and the runner has **no default route**. Out-of-scope
+      traffic therefore has no path off the engagement's L2 segment. A scoped
+      runner is refused unless the network really has that shape and the
+      engagement's nftables table is applied and verified. There is **no** policy
+      gateway container: disposable-container tests proved a container can never
+      be the IPAM gateway (`--gateway` belongs to the host bridge;
+      `--internal` leaves no default route at all), so the gateway-as-router
+      design is not implementable with Docker bridge networking (ADR-0012).
+      **`scoped` currently provides no external egress at all** — it is strictly
+      more restrictive than the scope file, never less.
+- [ ] provide controlled external egress for the `scoped` profile.
+      A runner on a `scoped` network cannot reach an authorized external target
+      either, because the plan above removes the route. TPROXY into a gateway is
+      the most promising direction; it is not designed or implemented.
 - [ ] add negative integration tests proving a runner cannot bypass scope even
-      when a tool ignores the scope file;
+      when a tool ignores the scope file.
+      These need a root-capable Docker host: `nft` requires root, so all policy
+      verification recorded so far is unit-level with a scripted runner. The same
+      tests must also prove Docker's own `FORWARD`/`MASQUERADE` rules cannot
+      accept traffic that `inet haibox-<id>` drops.
 - [ ] create a separate `haibox-vault` identity for secrets and audit (ADR-0002);
 - [ ] add an append-only off-VM audit/evidence sink;
 - [ ] add workspace disk quotas (XFS project quotas or Docker storage-opt).

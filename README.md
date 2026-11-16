@@ -193,8 +193,8 @@ escape or a substitute for authorization**. The Docker host remains trusted.
 
 | Area | Current limitation |
 |---|---|
-| Scope | The matcher checks policy; it does not enforce target/port allowlists at the network layer. |
-| External targets | The default runner has no internet or external DNS access. Scoped external connectivity is planned. |
+| Scope | The matcher checks policy; it does not enforce target/port allowlists at the network layer under the default `isolated` profile. The opt-in `scoped` profile compiles the scope into a per-engagement nftables table and verifies it before a runner starts, but that policy has only been verified at unit level (`nft` needs root), so network-enforced scope is not yet proven on a real endpoint. See ADR-0012. |
+| External targets | The default runner has no internet or external DNS access. `scoped` does not change that: it removes the runner's default route too, so it reaches no external target at all — including authorized ones. Controlled external egress is open work. |
 | VPN | Profile storage and gateway lifecycle code exist, but the gateway image has not been built. Runner routing and the kill switch are not implemented. |
 | AI | The restricted Docker broker and AI adapter are not implemented. Manual use does not require AI. |
 | GUI / desktop | The `haibox gui start\|attach\|stop\|status` commands exist and refuse to run while the GUI image is experimental, so there is no supported native-window feature. A Fedora 44 X11 and headless-Wayland Xpra readiness prototype is documented in [verification status](docs/verification-status.md); its disposable image is covered by the Grype fallback but still has unresolved HIGH/CRITICAL findings, Wayland input is unverified, and no other Linux distribution is supported. The prototype was re-run against real Docker on 2026-11-12: fail-closed scope and network preflight, exact network-membership checks, credential rotation and removal, and a verified session replacement that refuses to touch the runtime, the credential, or the server until the previous Xpra server is confirmed terminated. |
