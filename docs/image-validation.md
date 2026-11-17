@@ -369,23 +369,105 @@ newer Debian snapshot or package set (for the OS findings) and upstream Go
 module upgrades (for the embedded-module findings). `docs/roadmap.md` records
 this as the remaining M1 blocker.
 
-### Catalog scan and verification matrix (2026-11-09)
+### 2026-11-17 rebuild (unfixable-package removal)
+
+| Check | Result |
+|---|---|
+| Build | Passed; `core`, `network-security`, `web-security`, `ad-security`, `osint`, `full` |
+| `image verify` | Passed for all six images (18 / 12 / 15 / 5 / 6 / 31 tools as uid/gid 65534) |
+| Trivy HIGH/CRITICAL | **FAILED (open)** — 0 CRITICAL in every image; the HIGH residue is Debian dependency debt with no fixed version |
+| Trivy language-package findings | 0 in every image (Go binaries and the `dirsearch` Rust tree) |
+| Suppressed findings | 25 secret findings removed per image by the scoped ignore files; **0 vulnerability findings removed** |
+
+This rebuild removes the last CRITICAL findings from the catalog. Two Debian
+packages carried every CRITICAL, and each was reachable only through one
+package chain:
+
+- `liblmdb0` (CVE-2019-16224, CVE-2019-16225, CVE-2019-16227 CRITICAL, plus
+  CVE-2019-16226, CVE-2019-16228, and CVE-2026-22185 HIGH) was pulled by
+  `knot-dnsutils` through `libknot15` and by `samba-common-bin` through
+  `samba-libs` → `libldb2`. The Debian security tracker lists every one of
+  these as `open` for trixie **and** for sid and forky: upstream LMDB has not
+  shipped a fix, so no snapshot can remove them.
+- `libxml2` (CVE-2026-6653 CRITICAL, plus seven HIGH) was pulled by
+  `smbclient` through `libarchive13t64`. Its fix exists only in sid and forky
+  (`2.14.5+dfsg`, `2.15.4+dfsg`), never in trixie.
+
+The chains were removed instead of the findings being suppressed:
+
+- `network-security` and `full` replace `knot-dnsutils` with `ldnsutils`
+  (`drill`, `ldns-read-zone`, `ldns-walk`). `ldnsutils` depends only on
+  `libc6`, `libldns3t64`, `libpcap0.8t64`, and `libssl3t64`, so it pulls
+  neither `liblmdb0` nor `libxml2`. `bind9-dnsutils` is not a substitute:
+  `bind9-libs` pulls both.
+- `ad-security` and `full` drop `samba-common-bin` and `smbclient`. SMB
+  assessment is covered by Impacket, which the images already install
+  (`smbclient.py`, `net.py`, `rpclient.py`). `samba-common-bin` also brought
+  `libcups2t64` (2 HIGH) and its `libncurses6` dependency (1 HIGH).
+- `web-security` drops the vendored `dirsearch` native Rust tree. The optional
+  native engine needs CPython 3.14 (the image ships 3.13) and a Rust
+  toolchain (not installed), so it can never be built or loaded here. The
+  tree only contributed a `Cargo.lock` pinning `pyo3` 0.24.1
+  (GHSA-36hh-v3qg-5jq4) and `quinn-proto` 0.11.14 (GHSA-4w2j-m93h-cj5j);
+  the Python code path loads the compiled module, not these sources, and
+  `dirsearch --help` still passes in the rebuilt image.
+
+Scanned back to back with the same Trivy database, the 2026-11-09 artifacts
+and the 2026-11-17 rebuild compare as follows.
+
+| Image | 2026-11-09 artifact | 2026-11-17 rebuild | Change |
+|---|---|---|---|
+| `core` | 144 HIGH, 0 CRITICAL | 144 HIGH, 0 CRITICAL | unchanged |
+| `network-security` | 146 HIGH, 3 CRITICAL | 146 HIGH, 0 CRITICAL | −5 `liblmdb0`, +2 `ldnsutils`/`libldns3t64` |
+| `web-security` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −82 Go modules (2026-11-13 rebuild), −2 `pyo3`/`quinn-proto` |
+| `ad-security` | 226 HIGH, 4 CRITICAL | 214 HIGH, 0 CRITICAL | −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6` |
+| `osint` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −82 Go modules (2026-11-13 rebuild), −2 `pyo3`/`quinn-proto` |
+| `full` | 306 HIGH, 7 CRITICAL | 217 HIGH, 0 CRITICAL | −82 Go modules, −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6`, −2 `pyo3`/`quinn-proto`, +2 `ldnsutils`/`libldns3t64` |
+
+The counts of the older artifacts differ from the numbers recorded in the
+2026-11-09 matrix because the Debian advisory feed grew after that scan; both
+columns above are Trivy runs of the same scanner database on the same day, so
+the difference between them is the image and not the feed.
+
+The gate remains red. Every remaining HIGH finding is a Debian OS package
+whose advisory is `open` for trixie with no fixed version in trixie, sid, or
+forky, including the base layer itself: `debian:13-slim` at the pinned digest
+already carries 49 HIGH findings that no snapshot can remove. The scan gate
+was not made green by suppression, by `--ignore-unfixed`, or by a global
+ignore; it stays red until upstream ships the fixes or the base image
+changes. The residue and its reachability are analysed in
+[`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
+
+Two upstream fixes that exist but were not applied are recorded as follow-ups
+rather than silent omissions: the Go builder can move from `golang:1.26` to
+`golang:1.26.11-bookworm` (`sha256:79ecd0a7157c7a4cf3b281ced8465350591bf54fedab540e75374a003e1fde7e`)
+to clear the `go1.26.10` standard-library advisory, and `pgx/v5` can move
+from 5.9.0 to 5.9.2 and `otel/trace` from 1.44.0 to 1.47.0. Both are
+MEDIUM/UNKNOWN-severity findings that the HIGH/CRITICAL gate does not count,
+so neither blocks the gate, and both require a Go rebuild of the seven
+pinned tools.
+
+### Catalog scan and verification matrix (2026-11-17)
 
 | Check | Core | Network Security | Web Security | AD Security | OSINT | Full |
 |---|---|---|---|---|---|---|
-| Build | Passed | Passed | Passed | Passed | Passed | Passed |
-| Manifest-list digest | `sha256:962ce703…d68c5fc` | `sha256:75a634b4…effcd3` | `sha256:5dfddb51…520b9aa` | `sha256:8cef90b5…effaf3d9` | `sha256:baf53815…c000d3c5` | `sha256:bfac7833…be69dd2b` |
+| Build | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 |
+| Manifest-list digest | `sha256:1809fa72…8547f2` | `sha256:c7d13703…e15dc` | `sha256:8995f15d…83d789` | `sha256:97ce0d2a…57245f` | `sha256:1204be1d…b33356` | `sha256:fec2a94c…a066c6` |
 | `image verify` | Passed (18 tools) | Passed (12 tools) | Passed (15 tools) | Passed (5 tools) | Passed (6 tools) | Passed (31 tools) |
-| Trivy HIGH/CRITICAL | 82 (82 HIGH, 0 CRIT) | 87 (84 HIGH, 3 CRIT) | 165 (162 HIGH, 3 CRIT) | 98 (94 HIGH, 4 CRIT) | 165 (162 HIGH, 3 CRIT) | 181 (174 HIGH, 7 CRIT) |
-| Debian OS findings | 82 (82 HIGH, 0 CRIT) | 87 (84 HIGH, 3 CRIT) | 83 (83 HIGH, 0 CRIT) | 98 (94 HIGH, 4 CRIT) | 83 (83 HIGH, 0 CRIT) | 99 (95 HIGH, 4 CRIT) |
-| Language module findings | 0 | 0 | 82 (79 HIGH, 3 CRIT) | 0 | 82 (79 HIGH, 3 CRIT) | 82 (79 HIGH, 3 CRIT) |
+| Trivy HIGH/CRITICAL | 144 (144 HIGH, 0 CRIT) | 146 (146 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 214 (214 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 217 (217 HIGH, 0 CRIT) |
+| Debian OS findings | 144 (144 HIGH, 0 CRIT) | 146 (146 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 214 (214 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 217 (217 HIGH, 0 CRIT) |
+| Language module findings | 0 | 0 | 0 | 0 | 0 | 0 |
 | Scoped secret suppressions | 0 | 0 | 25 removed (0 remaining) | 0 | 25 removed (0 remaining) | 25 removed (0 remaining) |
-| Gate status | Open (Debian debt) | Open (liblmdb0) | Open (Go modules) | Open (liblmdb0, libxml2) | Open (Go modules) | Open (combined) |
+| Gate status | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) |
 
-The Web Security column of this 2026-11-09 matrix is superseded by the
-[2026-11-13 Go-tool rebuild](#2026-11-13-web-security-go-tool-rebuild):
-147 HIGH, 0 CRITICAL, and no language-module finding left. The other five
-columns are unaffected by that rebuild.
+No catalog image carries a CRITICAL finding any more, and no language-package
+finding survives. Every remaining HIGH finding is a Debian OS package with no
+fixed version upstream, so every gate status stays open on dependency debt
+alone.
+
+The previous matrix (2026-11-09) is kept below for history.
+
+### Catalog scan and verification matrix (2026-11-09)
 
 All six images use the same Debian snapshot (`20261108T000000Z`) and base digest as Web Security.
 Core installs only shell, file, and network triage packages. Network Security

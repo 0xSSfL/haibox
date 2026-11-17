@@ -198,7 +198,7 @@ hide:
       <span class="toolkit-tag">socat</span>
       <span class="toolkit-tag">nmap</span>
       <span class="toolkit-tag">masscan</span>
-      <span class="toolkit-tag">kdig</span>
+      <span class="toolkit-tag">drill</span>
     </div>
     <div class="toolkit-code">haibox image build network-security</div>
   </article>

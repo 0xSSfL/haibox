@@ -46,6 +46,6 @@ tools:
   - name: whois
     version: debian-trixie-20261108
     verify: command -v whois
-  - name: kdig
+  - name: drill
     version: debian-trixie-20261108
-    verify: command -v kdig
+    verify: command -v drill

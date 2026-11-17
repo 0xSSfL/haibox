@@ -18,8 +18,8 @@ tools:
     version: 0.13.1
     verify: command -v impacket-GetNPUsers || command -v GetNPUsers.py
   - name: smbclient
-    version: debian-trixie-20261108
-    verify: smbclient --version
+    version: impacket-0.13.1
+    verify: smbclient.py --help
   - name: ldapsearch
     version: debian-trixie-20261108
     verify: ldapsearch -VV

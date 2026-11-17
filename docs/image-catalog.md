@@ -42,9 +42,9 @@ Docker context.
 | Image | Status | Base | Purpose | Tools |
 |---|---|---|---|---|
 | `core` | Active | Debian 13 snapshot | Minimal shell, file, and network triage | bash, curl, file, git, iproute2, jq, less, netcat, nmap, openssl, ping, procps, python3, ripgrep, tar, tree, unzip, xz |
-| `network-security` | Active | `haibox/core:0.1.0` | Discovery, DNS, capture, and service triage | nmap, tcpdump, netcat, socat, hping3, masscan, netdiscover, arping, ping, traceroute, whois, kdig |
+| `network-security` | Active | `haibox/core:0.1.0` | Discovery, DNS, capture, and service triage | nmap, tcpdump, netcat, socat, hping3, masscan, netdiscover, arping, ping, traceroute, whois, drill |
 | `web-security` | Active | Debian 13 snapshot | HTTP, content discovery, and template scanning | ffuf, gobuster, nuclei, httpx, subfinder, katana, dalfox, arjun, dirsearch, sqlmap, nikto, whatweb, dirb, nmap, pinned nuclei templates |
-| `ad-security` | Experimental | `haibox/core:0.1.0` | Authorized Active Directory assessment | Impacket, smbclient, ldapsearch, kinit, nmap |
+| `ad-security` | Experimental | `haibox/core:0.1.0` | Authorized Active Directory assessment | Impacket (including `smbclient.py`), ldapsearch, kinit, nmap |
 | `osint` | Experimental | `haibox/web-security:0.1.0` | Public-source, DNS, and metadata collection | dnsrecon, exiftool, whois, subfinder, httpx, nuclei |
 | `full` | Experimental | `haibox/web-security:0.1.0` | Combined toolkit | Union of the Web, Network, AD, and OSINT sets |
 | `gui` | Experimental | Fedora 46 (pre-release) | Optional Xpra seamless server for a GUI session | xpra, python3-gobject, xterm, Xvfb, socat |
@@ -57,23 +57,37 @@ recorded separately in [`image-validation.md`](image-validation.md).
 
 | Image | Build | Verification | Trivy scan (HIGH / CRIT) | Digest (manifest list) |
 |---|---|---|---|---|
-| `core` | Passed 2026-11-09 | Passed: all 18 tools as uid/gid 65534 | 82 (82 H, 0 C) | `sha256:962ce7034da59a7d92c6cb9eca20e2348d73c92c560bc002de094cd77d68c5fc` |
-| `network-security` | Passed 2026-11-09 | Passed: all 12 tools as uid/gid 65534 | 87 (84 H, 3 C) | `sha256:75a634b43746eab3709915113f0be65a5e0149b0c686a5f628eeba0d64effcd3` |
-| `web-security` | Passed 2026-11-13 (Go-tool rebuild) | Passed: all 15 tools as uid/gid 65534 | 147 (147 H, 0 C) | `sha256:6bb9ed2617f538392d327fafba62f49b4bbc54dbd961bf33c842980acded9314` |
-| `ad-security` | Passed 2026-11-09 | Passed: Impacket, SMB, LDAP, Kerberos, and nmap as uid/gid 65534 | 98 (94 H, 4 C) | `sha256:8cef90b5d751e0c7eab0bc2aea9be1e7395608420ceb541a6cc37075effaf3d9` |
-| `osint` | Passed 2026-11-09 | Passed: dnsrecon, exiftool, whois, subfinder, httpx, nuclei as uid/gid 65534 | 165 (162 H, 3 C) | `sha256:baf5381595542a24427bf8dc83ae1eb98ccd9a1ed692cc788ecc3ba6c000d3c5` |
-| `full` | Passed 2026-11-09 | Passed: 31 tools as uid/gid 65534 | 181 (174 H, 7 C) | `sha256:bfac7833bd56127b2583e2d7b0a311af07b3974851ab7e693f009259be69dd2b` |
+| `core` | Passed 2026-11-17 | Passed: all 18 tools as uid/gid 65534 | 144 (144 H, 0 C) | `sha256:1809fa726cb1273b5901078ace7e5ddd3292599541c59f9064cbe177ef8547f2` |
+| `network-security` | Passed 2026-11-17 | Passed: all 12 tools as uid/gid 65534 | 146 (146 H, 0 C) | `sha256:c7d13703f3f89006f617f87d0c40868e8ad63460028a04fc94e4fe474a3e15dc` |
+| `web-security` | Passed 2026-11-17 (unfixable-package removal) | Passed: all 15 tools as uid/gid 65534 | 145 (145 H, 0 C) | `sha256:8995f15d6c850a142e8e26c2128af29e5ca929a76ab586b148d4029f5e83d789` |
+| `ad-security` | Passed 2026-11-17 | Passed: Impacket, LDAP, Kerberos, and nmap as uid/gid 65534 | 214 (214 H, 0 C) | `sha256:97ce0d2a5f57a39b6ce2c86f614aaf65f264905eb60cac0e14bf03c26757245f` |
+| `osint` | Passed 2026-11-17 | Passed: dnsrecon, exiftool, whois, subfinder, httpx, nuclei as uid/gid 65534 | 145 (145 H, 0 C) | `sha256:1204be1d3198c721e5c69b699edb0e7cd28f29140a3716286acb80e852b33356` |
+| `full` | Passed 2026-11-17 | Passed: 31 tools as uid/gid 65534 | 217 (217 H, 0 C) | `sha256:fec2a94cdad24073843b54ea6d00dab448f792f59a32b0a6219e381a42a066c6` |
 | `gui` | Passed 2026-11-12 | Passed: xpra, python3-gobject, xterm, Xvfb, and socat as uid/gid 65534 | 0 (0 H, 0 C) — Grype fallback, Trivy cannot scan Fedora | `sha256:c504dfb334f5661084abf770f3ded63aace6ec5c4ca26dbad18c3646cc271c39` |
 
 All seven images build, verify, and have a recorded scan baseline. Web
 Security, OSINT, and Full include scoped `trivyignore.yaml` files for the 25
 upstream test fixtures in `nuclei-templates`. The `gui` image is a Fedora
 image, so Trivy reports `Unsupported os` and the Grype fallback covers the OS;
-it is the only image with no HIGH/CRITICAL findings, and it is still
-experimental while its base is a pre-release snapshot. Detailed finding matrices and
+it is still experimental while its base is a pre-release snapshot. Detailed
+finding matrices and
 reachability analyses are maintained in
 [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md) and
 [`docs/image-validation.md`](image-validation.md).
+
+The 2026-11-17 rebuild removed every CRITICAL finding from the six catalog
+images: the CRITICAL Debian packages (`liblmdb0`, `libxml2`) were reachable
+only through `knot-dnsutils` and `samba-common-bin`/`smbclient`, and both
+package chains are gone. The Go-tool rebuild of 2026-11-13 had already removed
+every Go-module finding, and the `dirsearch` native Rust tree (the last
+language-package findings) is no longer shipped. No finding was suppressed:
+the underlying packages were removed or the unbuildable source was dropped.
+The remaining HIGH findings are Debian dependency debt with no fixed version
+in trixie, sid, or forky, so the release gate stays red. The reasoning, the
+before/after measurements against the same scanner database, and the accepted
+residue are recorded in
+[`docs/image-validation.md`](image-validation.md) and
+[`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
 
 The 2026-11-13 Web Security rebuild removed every finding in the seven Go
 binaries, so its row is current. OSINT and Full are built from
@@ -159,8 +173,8 @@ access. `ad-security` and `osint` request no capabilities.
 - The images are MIT-licensed HAIBOX definitions.
 - `web-security` enables Debian `non-free` only for `nikto`. Review the `nikto`
   license before redistributing the built image.
-- `masscan`, `hping3`, `netdiscover`, `knot-dnsutils`, `impacket`, `dnsrecon`,
-  `exiftool`, `smbclient`, `ldap-utils`, and `krb5-user` retain their upstream
+- `masscan`, `hping3`, `netdiscover`, `ldnsutils`, `impacket`, `dnsrecon`,
+  `exiftool`, `ldap-utils`, and `krb5-user` retain their upstream
   licenses. A redistributed image must include the notices those licenses
   require. This catalog does not relicense third-party tools.
 - `theHarvester` is not bundled. The PyPI project named `theHarvester` is a

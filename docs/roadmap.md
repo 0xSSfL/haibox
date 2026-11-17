@@ -29,7 +29,7 @@ Delivered:
 
 **Exit criteria:** met: the unit suite, lint, and type checks pass locally.
 
-## M1 — First runtime validation (complete)
+## M1 — First runtime validation (complete, gate open)
 
 **Goal:** prove the source works against a real Docker endpoint.
 
@@ -47,7 +47,7 @@ Delivered:
 - [x] add the full CLI/TUI/colour/JSON/confirmation surface;
 - [x] build and scan every catalog image variant (`core`, `network-security`,
       `web-security`, `ad-security`, `osint`, `full`);
-- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian/Go dependency fixes);
+- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian fixes; the last CRITICAL findings and every language-package finding were removed on 2026-11-17, and the remaining HIGH residue has no fixed version in trixie, sid, or forky);
 - [ ] optionally repeat on the KVM VM or dedicated server.
 
 **Exit criteria:** met for runtime verification; image digest and scan reports
@@ -55,7 +55,7 @@ are recorded in `README.md`, [`docs/image-validation.md`](image-validation.md),
 and [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
 Dependency remediation remains tracked as an ongoing gate blocker.
 
-Status on 2026-11-09: build, `image verify`, both integration tests, the network
+Status on 2026-11-17: build, `image verify`, both integration tests, the network
 probe, the suppression-scope check, the CLI/TUI smoke tests, and the Trivy
 vulnerability baselines for all six catalog images (`core`, `network-security`,
 `web-security`, `ad-security`, `osint`, `full`) are recorded. `haibox image scan`
@@ -66,36 +66,40 @@ Go tool modules). All reports and digests are recorded in
 verification tasks are complete; the remaining scan gate blocker is dependency
 remediation (newer Debian packages and newer pinned Go tool releases).
 
-The CRITICAL findings across the catalog are:
+No CRITICAL finding survives in any catalog image. The four groups that carried
+them were resolved by rebuilding, not by suppressing the advisories:
 
 - `CVE-2026-118264` in `github.com/labstack/echo/v4` inside `dalfox`
   (`v4.15.2`, fixed `4.16.1` in `web-security`, `osint`, `full`) — **resolved
-  in `web-security`** by the 2026-11-13 Go-tool rebuild; `osint` and `full`
-  still carry it until they are rebuilt on the new base;
+  in all three images** by the 2026-11-13 Go-tool rebuild;
 - `CVE-2026-33815` and `CVE-2026-33816` in `github.com/jackc/pgx/v5` inside
   `katana` (`v5.7.2`, fixed `5.9.0` in `web-security`, `osint`, `full`) — same
   status as the entry above;
 - `CVE-2019-16224`, `CVE-2019-16225`, and `CVE-2019-16227` in Debian `liblmdb0`
   (pulled into `network-security` by `knot-dnsutils` and into `ad-security` by
-  `samba-common-bin`, inherited by `full`);
+  `samba-common-bin`, inherited by `full`) — **resolved on 2026-11-17** by
+  replacing `knot-dnsutils` with `ldnsutils` and removing
+  `samba-common-bin`/`smbclient`; the upstream LMDB advisories have no fixed
+  version in trixie, sid, or forky, so the package chain had to go;
 - `CVE-2026-6653` in Debian `libxml2` (pulled into `ad-security` by
-  `samba-common-bin`, inherited by `full`).
+  `smbclient`, inherited by `full`) — **resolved on 2026-11-17** with the same
+  removal; the fix exists only in sid and forky.
 
-The remaining HIGH findings are concentrated in the Debian base
+The remaining HIGH findings are all Debian OS packages in the shared base
 (`python3.13`, `util-linux`, `libexpat1`, `libsqlite3-0`, `curl`,
-`libpcap0.8t64`, `libacl1`), which every catalog image inherits, and — now only
-in `osint` and `full` — in Go modules embedded by the pinned upstream tool
-releases (`golang.org/x/net`, `golang.org/x/crypto`, `echo`, `kin-openapi`,
-`x/mod`, `x/text`, `klauspost/compress`, `pgx`, `grpc`, `go-git`, `go-jose`).
-`web-security` has no Go-module findings after the 2026-11-13 rebuild. Per-image
-counts are in [`image-catalog.md`](image-catalog.md); they are analysed in
+`libpcap0.8t64`, `libacl1`, `libkrb5-3` and the rest of the Kerberos stack),
+which every catalog image inherits, plus the packages each variant adds. The
+Debian security tracker lists each of them as open for trixie, sid, and forky
+with no fixed version, and the pinned `debian:13-slim` base alone already
+carries 49 HIGH findings, so no snapshot bump removes them. Per-image counts
+are in [`image-catalog.md`](image-catalog.md); they are analysed in
 [`vulnerability-risk-register.md`](vulnerability-risk-register.md) and are not
 suppressed.
 
-The 2026-11-13 Go-tool rebuild removed every Go-module finding from
-`web-security`: its 147 remaining HIGH findings are Debian OS packages only,
-and the Debian security tracker lists each of them as open for trixie with no
-fixed version.
+The 2026-11-17 rebuild removed the last language-package findings (the
+`dirsearch` native Rust tree, which could never be built in the image) and
+every CRITICAL finding. The six catalog images now report 144, 146, 145, 214,
+145, and 217 HIGH findings with 0 CRITICAL each, all Debian packages.
 
 ## M2 — Scope enforcement and trusted storage (current)
 

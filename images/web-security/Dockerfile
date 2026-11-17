@@ -170,12 +170,21 @@ RUN set -eux; \
 
 COPY --from=gobuilder /go/bin/ /usr/local/bin/
 
+# dirsearch's optional native Rust engine is removed from the image. The
+# engine needs CPython 3.14 or newer (the image ships 3.13) and a Rust
+# toolchain (not installed), so dirsearch can never build or load it here.
+# The vendored native/ tree only contributes a Cargo.lock pinning pyo3 0.24.1
+# (GHSA-36hh-v3qg-5jq4) and quinn-proto 0.11.14 (GHSA-4w2j-m93h-cj5j), the
+# only HIGH language-package findings in this image; the Python code path is
+# unaffected because it loads the compiled module, not these sources. The
+# removal is recorded in docs/image-validation.md.
 RUN set -eux; \
     PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install --pip-args='--no-cache-dir' "arjun==${ARJUN_VERSION}"; \
     PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install --pip-args='--no-cache-dir' "dirsearch==${DIRSEARCH_VERSION}"; \
     PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install --pip-args='--no-cache-dir' "sqlmap==${SQLMAP_VERSION}"; \
     /opt/pipx/venvs/dirsearch/bin/python -m pip install --no-cache-dir --quiet \
         "cryptography==50.0.0" "pyopenssl==26.4.0"; \
+    rm -rf /opt/pipx/venvs/dirsearch/lib/python*/site-packages/dirsearch/native; \
     apt-get purge -y pipx python3-venv; \
     apt-get autoremove --purge -y; \
     rm -rf /opt/pipx/shared /opt/pipx/logs; \
