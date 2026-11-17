@@ -9,25 +9,108 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from haibox.errors import ContainerError, RuntimeFailure
+from haibox.errors import ContainerError, RuntimeFailure, ScopeError
 from haibox.models import (
     DockerSettings,
     Engagement,
     Healthcheck,
     NetworkProfile,
     NetworkSettings,
+    Scope,
 )
 from haibox.paths import Paths
 from haibox.runtime.base import ExecResult
 from haibox.runtime.docker_cli import DockerCli
 from haibox.runtime.spec import ContainerSpec
 from haibox.runtime.vpn_spec import VpnGatewaySpec
+from haibox.scope import scope_to_json
 from tests.fakes import ScriptedRunner, process_fail, process_ok
 
 
 @pytest.fixture
 def spec(engagement: Engagement, paths: Paths) -> ContainerSpec:
     return ContainerSpec.from_engagement(engagement, paths)
+
+
+def _scope_file(
+    spec: ContainerSpec,
+    allowed: list[str],
+    *,
+    excluded: list[str] | None = None,
+    allowed_ports: list[int] | None = None,
+):
+    """Write a scope file next to the spec's own and return its path."""
+
+    path = spec.scope_file.with_name(f"{spec.scope_file.stem}-variant.json")
+    path.write_text(
+        scope_to_json(
+            Scope(
+                allowed=allowed,
+                excluded=excluded or [],
+                allowed_ports=allowed_ports or [],
+            )
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _policy_listing(
+    engagement_id: str,
+    bridge: str = "br-network-id",
+    *,
+    allowed: tuple[str, ...] = ("10.10.20.5",),
+    allowed_ports: tuple[int, ...] = (443,),
+    excluded: tuple[str, ...] = (),
+) -> str:
+    """A read-back listing of a healthy engagement table.
+
+    Captured from a real ``nft list table`` after loading the generated ruleset
+    inside ``unshare -rn`` (a user namespace with its own network namespace, so
+    the host firewall is untouched).  nft canonicalises ``priority 0`` as
+    ``priority filter`` and ``priority -10`` as ``priority filter - 10``; the
+    listing keeps that canonical form so the parser is exercised against what
+    the kernel actually prints.  The scope-derived lines are rendered from the
+    same rule shape nft echoed, with the engagement's own address and port.
+    """
+
+    lines = [
+        f"table inet haibox-{engagement_id} {{",
+        "\tchain input {",
+        "\t\ttype filter hook input priority filter - 10; policy accept;",
+        f'\t\tiifname "{bridge}" drop comment "host-bound"',
+        "\t}",
+        "",
+        "\tchain forward {",
+        "\t\ttype filter hook forward priority filter; policy drop;",
+        f'\t\tiifname != "{bridge}" oifname != "{bridge}" accept',
+        f'\t\tct state established,related oifname "{bridge}" accept',
+        f'\t\tiifname "{bridge}" oifname "{bridge}" accept comment "same-bridge"',
+        '\t\tip daddr 127.0.0.0/8 drop comment "protected"',
+        '\t\tip daddr 169.254.0.0/16 drop comment "protected"',
+        '\t\tip daddr 169.254.169.254 drop comment "protected"',
+        '\t\tip6 daddr ::1 drop comment "protected"',
+        '\t\tip6 daddr fe80::/10 drop comment "protected"',
+    ]
+    for entry in excluded:
+        family = "ip6" if ":" in entry else "ip"
+        lines.append(f'\t\t{family} daddr {entry} drop comment "excluded"')
+    for entry in allowed:
+        family = "ip6" if ":" in entry else "ip"
+        if allowed_ports:
+            for port in allowed_ports:
+                lines.append(
+                    f'\t\t{family} daddr {entry} tcp dport {port} accept '
+                    f'comment "allowed:{port}/tcp"'
+                )
+                lines.append(
+                    f'\t\t{family} daddr {entry} udp dport {port} accept '
+                    f'comment "allowed:{port}/udp"'
+                )
+        else:
+            lines.append(f'\t\t{family} daddr {entry} accept comment "allowed"')
+    lines.extend(["\t}", "}", ""])
+    return "\n".join(lines)
 
 
 def _cli(
@@ -423,7 +506,9 @@ def test_network_exists_handles_none() -> None:
     assert runner.calls == []
 
 
-def test_network_create_uses_the_requested_profile_over_global_config() -> None:
+def test_scoped_network_create_is_internal_and_labeled() -> None:
+    """A scoped network must have no default route, like an isolated one."""
+
     created = False
 
     def handler(args: list[str], kwargs: dict[str, Any]):
@@ -431,7 +516,7 @@ def test_network_create_uses_the_requested_profile_over_global_config() -> None:
         del kwargs
         if "network" in args and "inspect" in args:
             return (
-                process_ok(_network_payload(network_profile="scoped", internal=False))
+                process_ok(_network_payload(network_profile="scoped", internal=True))
                 if created
                 else process_fail("not found")
             )
@@ -444,9 +529,23 @@ def test_network_create_uses_the_requested_profile_over_global_config() -> None:
     cli, runner = _cli(handler, network_profile="isolated")
     cli.network_create("haibox-demo-net", "demo", network_profile="scoped")
     create = next(call for call in runner.calls if "network" in call and "create" in call)
-    assert "--internal" not in create
+    assert "--internal" in create
     assert "haibox.network-profile=scoped" in create
-    assert "com.docker.network.bridge.gateway_mode_ipv4=isolated" not in create
+    assert "com.docker.network.bridge.gateway_mode_ipv4=isolated" in create
+
+
+def test_a_non_internal_scoped_network_is_refused() -> None:
+    """Without --internal the runner would have a default route to the host."""
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload(network_profile="scoped", internal=False))
+        return process_fail("unexpected")
+
+    cli, _ = _cli(handler, network_profile="scoped")
+    with pytest.raises(ContainerError, match="is not an internal network"):
+        cli.network_create("haibox-demo-net", "demo", network_profile="scoped")
 
 
 def test_create_container_uses_the_spec_profile_not_global_config(
@@ -461,13 +560,13 @@ def test_create_container_uses_the_spec_profile_not_global_config(
         nonlocal created, network_created
         del kwargs
         if args and args[0] == "nft":
+            if "list" in args:
+                return process_ok(_policy_listing("demo"))
             return process_ok()
         if "network" in args and "inspect" in args:
             if not network_created:
                 return process_fail("not found")
-            return process_ok(
-                _network_payload(network_profile="scoped", internal=False)
-            )
+            return process_ok(_network_payload(network_profile="scoped", internal=True))
         if "network" in args and "create" in args:
             network_created = True
             return process_ok()
@@ -483,12 +582,10 @@ def test_create_container_uses_the_spec_profile_not_global_config(
     # Global config says isolated; the engagement snapshot says scoped.
     cli, runner = _cli(handler, network_profile="isolated")
     assert cli.create_container(scoped_spec) == "container-id"
-    network_create = next(
-        call for call in runner.calls if "network" in call and "create" in call
-    )
+    network_create = next(call for call in runner.calls if "network" in call and "create" in call)
     assert "haibox.network-profile=scoped" in network_create
-    assert "--internal" not in network_create
-    assert any(call[:2] == ["nft", "-f"] for call in runner.calls)
+    assert "--internal" in network_create
+    assert any(call[-3:] == ["nft", "-f", "-"] for call in runner.calls)
 
 
 def test_scoped_container_fails_closed_without_a_bridge(spec: ContainerSpec) -> None:
@@ -504,9 +601,7 @@ def test_scoped_container_fails_closed_without_a_bridge(spec: ContainerSpec) -> 
             if not network_created:
                 return process_fail("not found")
             return process_ok(
-                _network_payload(
-                    network_profile="scoped", internal=False, network_id=""
-                )
+                _network_payload(network_profile="scoped", internal=True, network_id="")
             )
         if "network" in args and "create" in args:
             network_created = True
@@ -521,6 +616,128 @@ def test_scoped_container_fails_closed_without_a_bridge(spec: ContainerSpec) -> 
     assert not any(
         "create" in call and "--read-only" in call for call in runner.calls
     )
+
+
+def test_scoped_runner_is_refused_when_the_policy_does_not_verify(
+    spec: ContainerSpec,
+) -> None:
+    """A table that loaded but does not default to drop must abort creation."""
+
+    scoped_spec = dataclasses.replace(spec, network_profile="scoped")
+    listing = _policy_listing("demo").replace(
+        "hook forward priority filter; policy drop;",
+        "hook forward priority filter; policy accept;",
+    )
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if args and args[0] == "nft":
+            if "list" in args:
+                # Loaded, but the forward chain accepts by default.
+                return process_ok(listing)
+            return process_ok()
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload(network_profile="scoped", internal=True))
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler, network_profile="scoped")
+    with pytest.raises(RuntimeFailure, match="does not default to drop"):
+        cli.create_container(scoped_spec)
+    assert not any("create" in call and "--read-only" in call for call in runner.calls)
+
+
+def test_scoped_runner_is_refused_for_a_hostname_scope(spec: ContainerSpec) -> None:
+    """Defect: a name scope produced a runner that enforced nothing.
+
+    ``NftablesPolicy._parse_entry`` returned ``("skip", "")`` for a host name
+    and the generator emitted a *comment* in place of a rule, so a scope of
+    ``["example.com"]`` created a scoped runner with no allowlist at all while
+    the operator read the scope file as fully authorized.  Creation must fail
+    before any container exists.
+    """
+
+    scoped_spec = dataclasses.replace(
+        spec, network_profile="scoped", scope_file=_scope_file(spec, ["example.com"])
+    )
+    applied: list[list[str]] = []
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if args and args[0] == "nft":
+            applied.append(args)
+            return process_ok(_policy_listing("demo"))
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload(network_profile="scoped", internal=True))
+        if "create" in args:
+            return process_ok("container-id\n")
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler, network_profile="scoped")
+    with pytest.raises(ScopeError, match="cannot be enforced at the network layer"):
+        cli.create_container(scoped_spec)
+    # Fail closed before touching the kernel or creating anything.
+    assert applied == [], "a ruleset was sent to nft for an unenforceable scope"
+    assert not any(
+        "create" in call and "--read-only" in call for call in runner.calls
+    )
+
+
+def test_scoped_runner_is_refused_for_a_hostname_exclusion(spec: ContainerSpec) -> None:
+    """A name exclusion enforces nothing, so it must not pass as enforced."""
+
+    scoped_spec = dataclasses.replace(
+        spec,
+        network_profile="scoped",
+        scope_file=_scope_file(spec, ["10.10.20.0/24"], excluded=["evil.example"]),
+    )
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if args and args[0] == "nft":
+            return process_ok(_policy_listing("demo"))
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload(network_profile="scoped", internal=True))
+        if "create" in args:
+            return process_ok("container-id\n")
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler, network_profile="scoped")
+    with pytest.raises(ScopeError, match="evil.example"):
+        cli.create_container(scoped_spec)
+    assert not any("create" in call and "--read-only" in call for call in runner.calls)
+
+
+def test_scoped_verification_checks_the_scope_not_just_the_table(
+    spec: ContainerSpec,
+) -> None:
+    """Defect: verification ran against an empty scope and could not see the
+    allowlist.  The applied table's allowlist must match the engagement scope.
+    """
+
+    scoped_spec = dataclasses.replace(spec, network_profile="scoped")
+    # Loaded and structurally healthy, but the allowlist names another address.
+    listing = _policy_listing(
+        "demo", allowed=("203.0.113.9",), allowed_ports=(443,)
+    )
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if args and args[0] == "nft":
+            if "list" in args:
+                return process_ok(listing)
+            return process_ok()
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload(network_profile="scoped", internal=True))
+        if "create" in args:
+            return process_ok("container-id\n")
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler, network_profile="scoped")
+    with pytest.raises(
+        RuntimeFailure, match=r"the scope entry '10\.10\.20\.5' is not accepted"
+    ):
+        cli.create_container(scoped_spec)
+    assert not any("create" in call and "--read-only" in call for call in runner.calls)
 
 
 def test_network_remove_cleans_up_scoped_policy_before_the_network() -> None:

@@ -1,0 +1,154 @@
+"""Shared scope interpretation for the advisory matcher and the network policy.
+
+ADR-0003 requires the network policy to be generated from the same scope data
+the advisory matcher uses, so the two cannot drift.  The network layer can only
+enforce *addresses*: a name cannot be resolved and pinned safely without a
+resolver that the runner controls, so a name-based scope entry is reported as
+unenforceable instead of being silently skipped.
+
+The functions here are the single place that decides which scope entries are
+enforceable at the network layer.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from dataclasses import dataclass
+
+from haibox.errors import ScopeError
+from haibox.models import Scope
+
+__all__ = [
+    "AddressRule",
+    "ScopeNetworkRules",
+    "classify_entry",
+    "network_rules",
+]
+
+
+@dataclass(frozen=True)
+class AddressRule:
+    """One enforceable scope entry.
+
+    ``family`` is ``"ip"`` for IPv4 and ``"ip6"`` for IPv6.  ``value`` is an
+    address or a CIDR.  ``port`` is set when the entry named one.
+    """
+
+    family: str
+    value: str
+    raw: str
+    port: int | None = None
+
+    @property
+    def is_network(self) -> bool:
+        return "/" in self.value
+
+
+@dataclass(frozen=True)
+class ScopeNetworkRules:
+    """The network-enforceable view of a scope."""
+
+    allowed: tuple[AddressRule, ...] = ()
+    excluded: tuple[AddressRule, ...] = ()
+    allowed_ports: tuple[int, ...] = ()
+    unenforceable: tuple[str, ...] = ()
+
+
+def _split_host_port(entry: str) -> tuple[str, int | None]:
+    """Split ``host:port`` for entries that carry an explicit port."""
+
+    value = entry.strip()
+    if value.startswith("["):
+        # Bracketed IPv6 with an optional port: [::1]:443
+        closing = value.find("]")
+        if closing == -1:
+            return value, None
+        host = value[1:closing]
+        rest = value[closing + 1 :]
+        if rest.startswith(":") and rest[1:].isdigit():
+            return host, int(rest[1:])
+        return host, None
+    if value.count(":") == 1:
+        host, _, port = value.partition(":")
+        if port.isdigit() and 1 <= int(port) <= 65535:
+            return host, int(port)
+    return value, None
+
+
+def classify_entry(entry: str) -> AddressRule | None:
+    """Return the enforceable address rule for ``entry``, or ``None``.
+
+    ``None`` means the entry names a host and cannot be enforced at the
+    network layer.  URLs, bare hostnames, and wildcard names all fall into
+    that category.
+    """
+
+    value = entry.strip()
+    if not value:
+        return None
+    if "://" in value:
+        # A URL: the matcher only uses its host part, and a name is not
+        # enforceable at the network layer.
+        return None
+    host, port = _split_host_port(value)
+    if "/" in host:
+        try:
+            network = ipaddress.ip_network(host, strict=False)
+        except ValueError:
+            return None
+        family = "ip" if network.version == 4 else "ip6"
+        return AddressRule(family=family, value=str(network), raw=value, port=port)
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    family = "ip" if address.version == 4 else "ip6"
+    return AddressRule(family=family, value=str(address), raw=value, port=port)
+
+
+def network_rules(scope: Scope, *, reject_hostnames: bool = False) -> ScopeNetworkRules:
+    """Return the network-enforceable view of ``scope``.
+
+    Parameters
+    ----------
+    scope:
+        The engagement scope.
+    reject_hostnames:
+        When true, a scope that contains a name-based entry raises instead of
+        reporting it as unenforceable.  Enforced external access uses this:
+        silently ignoring a name would enforce less than the scope file says.
+    """
+
+    allowed: list[AddressRule] = []
+    excluded: list[AddressRule] = []
+    unenforceable: list[str] = []
+
+    for entry in scope.allowed:
+        rule = classify_entry(entry)
+        if rule is None:
+            unenforceable.append(entry)
+        else:
+            allowed.append(rule)
+    for entry in scope.excluded:
+        rule = classify_entry(entry)
+        if rule is None:
+            unenforceable.append(entry)
+        else:
+            excluded.append(rule)
+
+    if unenforceable and reject_hostnames:
+        names = ", ".join(repr(name) for name in sorted(set(unenforceable)))
+        raise ScopeError(
+            "the scope contains entries that cannot be enforced at the network "
+            f"layer: {names}. A host name is resolved at scan time, so the "
+            "runner could reach whatever address it resolves to. Resolve the "
+            "names to addresses and pin them in the scope file, or use the "
+            "isolated profile where the scope stays advisory."
+        )
+
+    return ScopeNetworkRules(
+        allowed=tuple(allowed),
+        excluded=tuple(excluded),
+        allowed_ports=tuple(scope.allowed_ports),
+        unenforceable=tuple(sorted(set(unenforceable))),
+    )

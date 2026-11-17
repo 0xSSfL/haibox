@@ -255,7 +255,10 @@ These are enforced by code and covered by the unit suite:
 9. Engagement IDs cannot traverse outside the data directory.
 10. Scope matching fails closed.
 11. The default network profile is `isolated`; a reused network without both
-    gateway modes set to `isolated`, or with a host gateway, is refused.
+    gateway modes set to `isolated`, or with a host gateway, is refused. The
+    `scoped` profile is held to the same shape (it must be internal, with both
+    gateway modes `isolated` and no host gateway) and additionally requires a
+    verified per-engagement policy before a runner is created.
 
 ### 6.1 GUI session invariants
 
@@ -293,11 +296,24 @@ While the runtime exists, these invariants hold:
 
 - **Network enforcement is incomplete.** The default `isolated` profile
   removes the host address from the engagement bridge, so runners cannot reach
-  host services, the host LAN, public internet, or external DNS. The platform
-  still does not install a scope-aware default-deny policy for allowed lab
-  targets, redirects, or VPN disconnection, and the scope matcher is not
-  consulted by the network layer. The legacy `internal` profile was removed in
-  ADR-0009 because it kept the host gateway reachable.
+  host services, the host LAN, public internet, or external DNS. The legacy
+  `internal` profile was removed in ADR-0009 because it kept the host gateway
+  reachable.
+
+  The `scoped` profile (ADR-0012) removes the runner's default route the same
+  way and adds a per-engagement nftables table with an `input` chain that closes
+  the host-bound path, plus a `forward` chain that holds the scope allowlist. The
+  allowlist mirrors `ScopeMatcher`, including per-entry ports and the port
+  allow-list, so it is never wider than the advisory matcher; the listing is
+  parsed and verified per chain before a scoped runner is created, and a
+  non-internal or host-gateway scoped network is refused. A scope with a host
+  name is refused at creation time. Its limits, recorded in the ADR and in
+  `docs/verification-status.md`: **no external egress at all** (strictly more
+  restrictive than the scope file, never less), no policy gateway container (a
+  container cannot be the Docker IPAM gateway), no negative integration test
+  against a real Docker endpoint yet, and Docker's own `FORWARD`/`MASQUERADE`
+  rules for the same bridge are not yet proven unable to accept what the
+  engagement table drops.
 - **Docker is root-equivalent.** The operator in the `docker` group can control
   the daemon. On Fedora the host is therefore inside the trust boundary. The
   optional VM or a dedicated server is the mitigation for hostile targets.

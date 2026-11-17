@@ -17,7 +17,7 @@ claim. A procedure is not a result; verification rows live in the top-level
 | [roadmap.md](roadmap.md) | Milestones from source foundation to release |
 | [feature-comparison.md](feature-comparison.md) | Capability categories vs. an Exegol-style platform |
 | [host-docker-review.md](host-docker-review.md) | Host Docker endpoint review and dedicated-context policy |
-| [adr/](adr/) | Architecture decision records, including isolated networking and the future scoped profile |
+| [adr/](adr/) | Architecture decision records, including isolated networking and the `scoped` profile |
 | [runbooks/kvm-vm-setup.md](runbooks/kvm-vm-setup.md) | Optional VM specification, network design, installation plan |
 
 ## How the project works in one paragraph

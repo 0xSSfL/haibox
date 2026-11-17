@@ -132,11 +132,25 @@ but on an excluded port, or a hostname that resolves outside scope.
 - the scope file is mounted read-only so the runner cannot rewrite it;
 - scope checks are audited.
 
-**Residual risk (high):** the matcher is not wired into the network layer.
-Nothing in the current runtime prevents a tool from connecting to an arbitrary
-address on the engagement bridge. This is the most important open gap. Until
-the default-deny policy exists, scope is advisory at the network level. The
-operator must treat every engagement as capable of out-of-scope traffic.
+**Residual risk (high for the default profile):** the matcher is not wired into
+the network layer for the default `isolated` profile. A runner on `isolated`
+cannot reach anything outside its bridge, so out-of-scope traffic is blocked
+structurally; but the scope is not what blocks it, and the platform still cannot
+express "these authorized external targets, and nothing else".
+
+The `scoped` profile (ADR-0012) removes the runner's default route the same way
+and adds a per-engagement nftables table: out-of-scope addresses and host-bound
+traffic are dropped, the allowlist mirrors `ScopeMatcher` (per-entry ports and
+the port allow-list included, so it is never wider than the matcher), and a
+scope containing hostnames is refused at creation time rather than partly
+enforced. Its limit is the opposite one — a `scoped` runner cannot reach its
+*authorized* external targets either, so `scoped` is strictly more restrictive
+than the scope file and provides no external egress. Enforcement on a real
+Docker endpoint is also unverified: real `nft` evidence comes from `unshare -rn`
+(ruleset load and read-back) and a packet-level probe in `unshare -rmn`, but
+neither touches Docker. Do not describe out-of-scope traffic as network-enforced
+on a real host until the negative integration tests run and Docker's own
+`FORWARD` rules are proven unable to accept what the engagement table drops.
 
 ### T4. DNS rebinding and name resolution
 
@@ -172,9 +186,16 @@ mirror, or another host service through the bridge gateway or a published port.
 Docker 28+, but it is not a substitute for a host firewall, and it does not
 scope allowed lab targets. The legacy `internal` profile was removed
 (ADR-0009); requesting it fails validation. The host should still default-deny
-inbound traffic from Docker bridges to host services, and the future policy
-must test the bridge gateway, link-local addresses, and the Docker API socket
-explicitly.
+inbound traffic from Docker bridges to host services.
+
+The `scoped` profile adds a per-engagement nftables table (`inet haibox-<id>`)
+with an `input` chain that drops host-bound traffic from the engagement bridge,
+which is the layer the `forward`-only prototype was missing (ADR-0012). That
+policy has only been verified at unit level with a scripted runner: `nft`
+requires root, so it has not been exercised on a real endpoint, and Docker's own
+`FORWARD` rules for the same bridge are not yet proven unable to accept traffic
+the table drops. Do not treat the bridge gateway, link-local addresses, or the
+Docker API socket as tested until the negative integration tests exist.
 
 ### T6. IPv6 bypass
 
@@ -214,6 +235,13 @@ that owns the tunnel. The gateway installs a kill switch: when the tunnel is
 down, the runner network has no route and DNS fails closed. The gateway must
 not be reachable from the runner except as a router, and it must not expose the
 host's management network. Test tunnel drop, reconnection, and DNS leakage.
+
+**Note (ADR-0012):** "the runner's only route is the gateway container" is not
+achievable with Docker bridge routing. The IPAM gateway address belongs to the
+host bridge and a container cannot take it, and an `--internal` network gives
+the runner no default route at all. The VPN routing work must therefore find a
+path that Docker permits (for example TPROXY into a gateway) rather than assume
+the gateway can be the next hop.
 
 ### T9. Secrets disclosure
 
@@ -328,7 +356,7 @@ weakening its own isolation.
 
 | # | Scenario | Expected outcome today | After planned work |
 |---|---|---|---|
-| 1 | Runner scans `10.0.0.0/8` | Possible; scope not network-enforced | Denied except scope |
+| 1 | Runner scans `10.0.0.0/8` | Possible on `isolated` (no route, so it fails, but the scope is not what blocks it); on `scoped`, dropped at the network layer in unit tests only | Denied except scope, verified on a real endpoint |
 | 2 | Runner curls the Docker socket | Fails; not mounted | Fails |
 | 3 | Runner reads another engagement's workspace | Fails; not mounted, separate path | Fails |
 | 4 | Runner resolves `metadata.google.internal` | Fails; no external DNS/gateway | Fails |
@@ -357,6 +385,17 @@ must have a recorded result before the platform is used on a real engagement.
       and HTTP all failed.) The legacy `internal` profile was removed; see
       ADR-0009 and `docs/host-docker-review.md`.
 - [ ] A second engagement cannot resolve or reach the first.
+- [ ] A `scoped` runner cannot reach an out-of-scope address, and cannot reach
+      the host, when a tool ignores the scope file. **Not run:** `nft` requires
+      root, so this needs a root-capable Docker host. The unit tests cover rule
+      compilation, the `input`/`forward` shape, verification, and the refusal
+      paths, not packet flow. The same run must also prove Docker's own
+      `FORWARD`/`MASQUERADE` rules cannot accept traffic the engagement table
+      drops (ADR-0012).
+- [ ] A `scoped` network reported by `docker network inspect` is `internal`,
+      has both gateway modes `isolated`, and has no host gateway address;
+      otherwise container creation is refused. (Unit-tested; not yet observed
+      on a real endpoint.)
 - [x] IPv6 is absent or denied on the tested host. (2026-11-04; no global IPv6
       address; network-level IPv6 policy is still M2.)
 - [ ] Container removal and network removal require the managed label.
