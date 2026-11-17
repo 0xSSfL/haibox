@@ -1,0 +1,145 @@
+"""Scope gate for command argument vectors (B7).
+
+The gate is advisory: it only understands target literals that cannot be a
+flag or a file name.  The ``scoped`` network policy is the layer that does not
+depend on argv.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from haibox.models import Scope
+from haibox.scope import check_network, preflight_argv, target_tokens
+
+
+def _scope(**kwargs) -> Scope:
+    defaults = {"allowed": ["10.10.20.5"], "allowed_ports": [443]}
+    return Scope(**{**defaults, **kwargs})
+
+
+def test_target_tokens_picks_only_unambiguous_literals() -> None:
+    tokens = target_tokens(
+        [
+            "nmap",
+            "-sV",
+            "--script=http-title",
+            "-oN",
+            "out.txt",
+            "10.10.20.5:443",
+            "https://10.10.20.5/login",
+            "10.0.0.0/24",
+            "2001:db8::1",
+            "[2001:db8::1]:8443",
+            "target.local",
+        ]
+    )
+
+    assert tokens == [
+        "10.10.20.5:443",
+        "https://10.10.20.5/login",
+        "10.0.0.0/24",
+        "2001:db8::1",
+        "[2001:db8::1]:8443",
+    ]
+
+
+def test_in_scope_literal_is_allowed() -> None:
+    result = preflight_argv(_scope(), ["nmap", "-sV", "10.10.20.5:443"])
+
+    assert result.allowed
+    assert len(result.decisions) == 1
+    assert result.decisions[0].allowed
+
+
+def test_out_of_scope_literal_is_refused() -> None:
+    result = preflight_argv(_scope(), ["nmap", "-sV", "8.8.8.8"])
+
+    assert not result.allowed
+    assert "8.8.8.8" in result.violations[0]
+
+
+def test_port_outside_the_allow_list_is_refused() -> None:
+    result = preflight_argv(_scope(), ["curl", "https://10.10.20.5:8443/"])
+
+    assert not result.allowed
+    assert "8443" in result.violations[0]
+
+
+def test_a_bare_address_needs_a_port_when_the_scope_lists_ports() -> None:
+    result = preflight_argv(_scope(), ["nmap", "10.10.20.5"])
+
+    assert not result.allowed
+    assert "port is required" in result.violations[0]
+
+
+def test_a_command_without_targets_is_allowed() -> None:
+    assert preflight_argv(_scope(), ["ls", "-la", "/workspace"]).allowed
+    assert preflight_argv(_scope(), ["bash"]).allowed
+
+
+def test_file_names_and_flags_are_not_targets() -> None:
+    assert preflight_argv(
+        _scope(allowed=["10.10.20.5"], allowed_ports=[]),
+        ["nmap", "-oN", "out.txt", "10.10.20.5"],
+    ).allowed
+
+
+def test_contained_cidr_is_allowed_but_a_wider_one_is_refused() -> None:
+    scope = _scope(allowed=["10.10.20.0/24"], allowed_ports=[])
+
+    assert preflight_argv(scope, ["nmap", "10.10.20.0/24"]).allowed
+    assert preflight_argv(scope, ["nmap", "10.10.20.128/25"]).allowed
+    wider = preflight_argv(scope, ["nmap", "10.10.0.0/16"])
+    assert not wider.allowed
+    assert "not inside an allowed scope entry" in wider.violations[0]
+
+
+def test_exclusion_inside_an_allowed_cidr_wins() -> None:
+    scope = Scope(allowed=["10.0.0.0/24"], excluded=["10.0.0.5"])
+
+    result = preflight_argv(scope, ["nmap", "10.0.0.0/24"])
+
+    assert not result.allowed
+    assert "excluded" in result.violations[0]
+
+
+def test_cidr_cannot_satisfy_a_port_allow_list() -> None:
+    scope = _scope(allowed=["10.10.20.0/24"], allowed_ports=[443])
+
+    result = preflight_argv(scope, ["nmap", "10.10.20.0/24"])
+
+    assert not result.allowed
+    assert "port list" in result.violations[0]
+
+
+def test_ipv6_scope_is_checked() -> None:
+    scope = _scope(allowed=["2001:db8::1"], allowed_ports=[])
+
+    assert preflight_argv(scope, ["ping6", "2001:db8::1"]).allowed
+    assert not preflight_argv(scope, ["ping6", "2001:db8::2"]).allowed
+    assert preflight_argv(scope, ["curl", "https://[2001:db8::1]:443/"]).allowed
+
+
+def test_an_unparseable_literal_fails_closed() -> None:
+    result = preflight_argv(_scope(), ["curl", "https://10.10.20.5:notaport/"])
+
+    assert not result.allowed
+
+
+@pytest.mark.parametrize(
+    ("network", "allowed"),
+    [
+        ("10.10.20.0/24", True),
+        ("10.10.20.5/32", True),
+        ("10.10.21.0/24", False),
+        ("10.10.0.0/16", False),
+    ],
+)
+def test_check_network_matches_the_cidr_contract(network: str, allowed: bool) -> None:
+    import ipaddress
+
+    decision = check_network(_scope(allowed=["10.10.20.0/24"], allowed_ports=[]),
+                             ipaddress.ip_network(network))
+
+    assert decision.allowed is allowed

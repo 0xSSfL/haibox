@@ -34,6 +34,9 @@ _FLAG_PATTERNS = [
 ]
 
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/@\s]+)@")
+_SENSITIVE_FLAG_RE = re.compile(
+    r"(?i)^--?(?:password|passwd|pass|passphrase|token|api[-_]?key|secret)$"
+)
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b("
     r"[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL)"
@@ -41,8 +44,24 @@ _SECRET_ASSIGNMENT = re.compile(
 )
 
 
+# Keys that describe an authorisation rather than carry a credential.  They are
+# evidence, so redacting them would destroy the value the audit log exists for.
+_NON_SECRET_KEYS = frozenset(
+    {
+        "authorization_ref",
+        "authorization_reference",
+        "authorized_by",
+        "scope_hash",
+        "profile_hash",
+        "command_hash",
+    }
+)
+
+
 def is_sensitive_key(key: str) -> bool:
     lowered = key.lower()
+    if lowered in _NON_SECRET_KEYS:
+        return False
     return any(part in lowered for part in _SENSITIVE_KEY_PARTS)
 
 
@@ -72,9 +91,25 @@ def redact(value: Any) -> Any:
 
 
 def redact_args(args: Iterable[str]) -> list[str]:
-    """Redact a command argument vector without changing its shape."""
+    """Redact a command argument vector without changing its shape.
 
-    return [redact_text(arg) for arg in args]
+    An argument vector separates a flag from its value, so ``--password``
+    followed by ``hunter2`` has to be handled positionally: per-string
+    redaction alone would keep the value.  ``--password=hunter2`` is handled by
+    the flag pattern in :func:`redact_text`.
+    """
+
+    redacted: list[str] = []
+    hide_next = False
+    for arg in args:
+        if hide_next:
+            redacted.append(REDACTED)
+            hide_next = False
+            continue
+        redacted.append(redact_text(arg))
+        if _SENSITIVE_FLAG_RE.fullmatch(arg.strip()):
+            hide_next = True
+    return redacted
 
 
 def redact_env(env: Mapping[str, str]) -> dict[str, str]:

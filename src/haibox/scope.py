@@ -7,15 +7,19 @@ IP or CIDR entry, so DNS rebinding cannot silently widen an engagement.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from haibox.errors import ScopeError
 from haibox.models import Scope
+from haibox.utils.time import utc_now
 
 
 def _normalise_host(host: str) -> str:
@@ -277,6 +281,53 @@ def scope_to_json(scope: Scope) -> str:
     return json.dumps(scope.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
 
 
+def compute_scope_hash(scope: Scope) -> str:
+    """Hash every field that decides what the scope authorises.
+
+    The hash covers the lifecycle metadata as well as the entries, so widening
+    the window or the authorisation reference is also a new scope.  It is
+    recorded in the hash-chained audit log; storing it inside the scope file
+    would be self-referential and prove nothing against a tampered file.
+    """
+
+    payload = scope.model_dump(mode="json")
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def scope_hash_matches(scope: Scope, expected: str) -> bool:
+    """Compare a scope with a previously recorded hash."""
+
+    return bool(expected) and compute_scope_hash(scope) == expected
+
+
+@dataclass(frozen=True)
+class ScopeWindow:
+    """Whether the scope's authorisation window is currently open."""
+
+    active: bool
+    reason: str
+
+
+def check_scope_window(scope: Scope, now: datetime | None = None) -> ScopeWindow:
+    """Fail closed on a scope that has not started or has expired."""
+
+    moment = now or utc_now()
+    if scope.not_before is not None and moment < scope.not_before:
+        return ScopeWindow(
+            active=False,
+            reason=f"scope authorisation does not start until {scope.not_before.isoformat()}",
+        )
+    if scope.expires is not None and moment > scope.expires:
+        return ScopeWindow(
+            active=False,
+            reason=f"scope authorisation expired at {scope.expires.isoformat()}",
+        )
+    return ScopeWindow(active=True, reason="scope window is open")
+
+
 @dataclass(frozen=True)
 class ScopeValidation:
     """Result of compiling a scope before it is written.
@@ -339,11 +390,10 @@ def validate_scope(scope: Scope, *, allow_empty: bool = False) -> ScopeValidatio
     if not allowed and not allow_empty and not allowed_errors:
         errors.append("allowed: scope has no allowed targets, so everything is denied")
     notes = scope.notes.strip()
-    normalised = Scope(
-        allowed=allowed,
-        excluded=excluded,
-        allowed_ports=scope.allowed_ports,
-        notes=notes,
+    # ``model_copy`` keeps the lifecycle fields (authorisation window, ids) that
+    # ``validate_scope`` must not silently drop when it normalises the entries.
+    normalised = scope.model_copy(
+        update={"allowed": allowed, "excluded": excluded, "notes": notes}
     )
     excluded_rules = [_rule_from_entry(entry) for entry in excluded]
     for entry in allowed:
@@ -398,3 +448,153 @@ def diff_scopes(current: Scope, proposed: Scope) -> ScopeDiff:
         removed_ports=tuple(sorted(current_ports - proposed_ports)),
         notes_changed=current.notes.strip() != proposed.notes.strip(),
     )
+
+
+_TARGET_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class ScopePreflight:
+    """Result of checking a command's argument vector against the scope."""
+
+    decisions: tuple[ScopeDecision, ...]
+    violations: tuple[str, ...]
+
+    @property
+    def allowed(self) -> bool:
+        return not self.violations
+
+
+def check_network(
+    scope: Scope, network: ipaddress.IPv4Network | ipaddress.IPv6Network
+) -> ScopeDecision:
+    """Decide a whole CIDR, which the per-target matcher cannot express.
+
+    A network needs an allowed network entry that contains it; an allowed
+    address inside it does not authorise the rest of the range.
+    """
+
+    rendered = str(network)
+    for entry in scope.excluded:
+        rule = _rule_from_entry(entry)
+        if rule.kind == "network" and rule.network is not None:
+            if rule.network.version == network.version and rule.network.overlaps(network):
+                return ScopeDecision(
+                    allowed=False,
+                    reason=f"excluded by rule {rule.raw!r}",
+                    target=rendered,
+                    port=None,
+                )
+        elif rule.kind == "ip":
+            address = ipaddress.ip_address(rule.host)
+            if address.version == network.version and address in network:
+                return ScopeDecision(
+                    allowed=False,
+                    reason=f"excluded by rule {rule.raw!r}",
+                    target=rendered,
+                    port=None,
+                )
+    if scope.allowed_ports:
+        return ScopeDecision(
+            allowed=False,
+            reason="a network target cannot satisfy an allowed port list",
+            target=rendered,
+            port=None,
+        )
+    network_start = int(network.network_address)
+    network_end = int(network.broadcast_address)
+    for entry in scope.allowed:
+        rule = _rule_from_entry(entry)
+        if (
+            rule.kind == "network"
+            and rule.network is not None
+            and rule.network.version == network.version
+            and int(rule.network.network_address) <= network_start
+            and network_end <= int(rule.network.broadcast_address)
+        ):
+            return ScopeDecision(
+                allowed=True,
+                reason=f"matched allowed rule {rule.raw!r}",
+                target=rendered,
+                port=None,
+            )
+    return ScopeDecision(
+        allowed=False,
+        reason="network is not inside an allowed scope entry",
+        target=rendered,
+        port=None,
+    )
+
+
+def _literal_target(token: str) -> str | None:
+    """Return ``token`` when it is unambiguously a target.
+
+    Only literals that cannot be a flag, a file name, or a free-form value are
+    accepted: URLs, IP addresses, CIDRs, and address:port pairs.  A bare
+    hostname is ambiguous with a file name (``out.txt``), so it is never
+    auto-checked and the caller must document that limit.
+    """
+
+    if not token or token.startswith("-"):
+        return None
+    if _TARGET_SCHEME_RE.match(token):
+        return token
+    if token.startswith("[") and "]" in token:
+        return token
+    try:
+        ipaddress.ip_network(token, strict=False)
+        return token
+    except ValueError:
+        pass
+    if token.count(":") == 1:
+        host, _, port = token.rpartition(":")
+        if port.isdigit() and host:
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                return None
+            return token
+    return None
+
+
+def target_tokens(argv: Sequence[str]) -> list[str]:
+    """List the argument-vector tokens that are unambiguously targets."""
+
+    tokens: list[str] = []
+    for token in argv:
+        candidate = _literal_target(token)
+        if candidate is not None:
+            tokens.append(candidate)
+    return tokens
+
+
+def preflight_argv(scope: Scope, argv: Sequence[str]) -> ScopePreflight:
+    """Check every unambiguous target literal in ``argv`` against the scope.
+
+    This is an advisory gate in front of the command, not the network policy:
+    a tool that receives the target some other way (stdin, a config file, an
+    internal wordlist) is not covered.  ``scoped`` network enforcement is the
+    layer that does not depend on argv.
+    """
+
+    matcher = ScopeMatcher(scope)
+    decisions: list[ScopeDecision] = []
+    violations: list[str] = []
+    for token in target_tokens(argv):
+        try:
+            if "/" in token and "://" not in token:
+                network = ipaddress.ip_network(token, strict=False)
+                if network.num_addresses == 1:
+                    decision = matcher.check(str(network.network_address))
+                else:
+                    decision = check_network(scope, network)
+            else:
+                decision = matcher.check(token)
+        except ScopeError as exc:
+            decision = ScopeDecision(
+                allowed=False, reason=str(exc), target=token, port=None
+            )
+        decisions.append(decision)
+        if not decision.allowed:
+            violations.append(f"{token}: {decision.reason}")
+    return ScopePreflight(decisions=tuple(decisions), violations=tuple(violations))

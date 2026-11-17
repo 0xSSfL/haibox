@@ -38,7 +38,13 @@ _REQUIRED_MEMBERS = ("engagement.yaml", "scope.json")
 # Directories that are archived.  Anything else in the engagement directory
 # (including a stale temporary file) is left behind on purpose.
 _INCLUDED_DIRS = ("workspace", "evidence", "reports")
-_INCLUDED_FILES = ("engagement.yaml", "scope.json", "audit.jsonl")
+_INCLUDED_FILES = (
+    "engagement.yaml",
+    "scope.json",
+    "audit.jsonl",
+    "commands.jsonl",
+    "findings.json",
+)
 
 
 @dataclass(frozen=True)

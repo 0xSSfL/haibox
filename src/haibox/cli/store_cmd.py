@@ -12,8 +12,10 @@ from rich.table import Table
 
 from haibox.audit import AuditLog
 from haibox.cli.context import AppContext, get_context
+from haibox.commandlog import CommandLog
 from haibox.engagement import EngagementManager
 from haibox.evidence import DEFAULT_SEARCH_BYTES, EvidenceStore
+from haibox.models import Engagement
 from haibox.secrets import SecretStore
 
 evidence_app = typer.Typer(help="Manage host-side evidence.")
@@ -34,6 +36,11 @@ def evidence_add(
     ),
     note: str = typer.Option("", "--note", help="Evidence note."),
     tag: list[str] | None = typer.Option(None, "--tag", help="Evidence tag."),
+    command_id: str = typer.Option(
+        "",
+        "--command-id",
+        help="Command log entry that produced this file, e.g. cmd-000004-deadbeef.",
+    ),
     engagement_id: str | None = typer.Option(
         None, "--engagement", help="Engagement identifier."
     ),
@@ -43,11 +50,16 @@ def evidence_add(
     obj = get_context(ctx)
     resolved = _engagement_id(obj, engagement_id)
     store = EvidenceStore(obj.paths.evidence_dir(resolved))
-    entry = store.add(source, note=note, tags=tag or [])
+    entry = store.add(source, note=note, tags=tag or [], command_id=command_id)
     obj.audit(
         "evidence.added",
         engagement=resolved,
-        data={"id": entry.id, "sha256": entry.sha256, "size": entry.size},
+        data={
+            "id": entry.id,
+            "sha256": entry.sha256,
+            "size": entry.size,
+            "command_id": entry.command_id,
+        },
     )
     console.print(f"Evidence [bold]{entry.id}[/bold]")
     console.print(f"  SHA-256: {entry.sha256}")
@@ -64,6 +76,7 @@ def _print_evidence(entries, resolved: str) -> None:
     table.add_column("Size")
     table.add_column("Added")
     table.add_column("Tags")
+    table.add_column("Command")
     table.add_column("Note")
     for entry in entries:
         table.add_row(
@@ -72,6 +85,7 @@ def _print_evidence(entries, resolved: str) -> None:
             str(entry.size),
             escape(entry.added_at),
             escape(", ".join(entry.tags)),
+            escape(entry.command_id or "-"),
             escape(entry.note),
         )
     console.print(table, crop=False)
@@ -240,7 +254,9 @@ def secret_remove(
     console.print(f"Removed secret [bold]{name}[/bold]")
 
 
-def _audit_path(obj: AppContext, engagement_id: str | None) -> tuple[object, Path]:
+def _audit_path(
+    obj: AppContext, engagement_id: str | None
+) -> tuple[Engagement | None, Path]:
     if engagement_id:
         engagement = EngagementManager(obj.paths).resolve(engagement_id)
         return engagement, obj.paths.engagement_audit_file(engagement.id)
@@ -257,13 +273,58 @@ def audit_verify(
     """Verify the hash chain of an audit log."""
 
     obj = get_context(ctx)
-    _, path = _audit_path(obj, engagement_id)
+    engagement, path = _audit_path(obj, engagement_id)
     result = AuditLog(path).verify()
-    if result.valid:
-        console.print(f"Audit log valid ({result.entries} entries).")
+    if not result.valid:
+        console.print(f"[red]Audit log invalid:[/red] {result.error}")
+        raise typer.Exit(code=1)
+    console.print(f"Audit log valid ({result.entries} entries).")
+    if engagement is None:
         return
-    console.print(f"[red]Audit log invalid:[/red] {result.error}")
-    raise typer.Exit(code=1)
+    commands = CommandLog(obj.paths.commands_file(engagement.id)).verify(AuditLog(path))
+    if not commands.valid:
+        console.print(f"[red]Command log invalid:[/red] {commands.error}")
+        raise typer.Exit(code=1)
+    console.print(
+        f"Command log valid ({commands.entries} entries, linked to the audit chain)."
+    )
+
+
+@audit_app.command("commands")
+def audit_commands(
+    ctx: typer.Context,
+    lines: int = typer.Option(20, "--lines", "-n", help="Number of entries."),
+    engagement_id: str | None = typer.Option(
+        None, "--engagement", help="Read this engagement instead of the current one."
+    ),
+) -> None:
+    """Print recent command log entries (the argv is redacted)."""
+
+    if lines < 1:
+        raise typer.BadParameter("lines must be positive")
+    obj = get_context(ctx)
+    resolved = _engagement_id(obj, engagement_id)
+    entries = CommandLog(obj.paths.commands_file(resolved)).read(limit=lines)
+    if not entries:
+        console.print("No commands recorded.")
+        return
+    table = Table(title=f"Commands for {resolved}")
+    table.add_column("ID", no_wrap=True)
+    table.add_column("When")
+    table.add_column("Class")
+    table.add_column("Exit")
+    table.add_column("ms")
+    table.add_column("Command")
+    for entry in entries:
+        table.add_row(
+            escape(str(entry.get("id", ""))),
+            escape(str(entry.get("timestamp", ""))),
+            escape(str(entry.get("action_class", ""))),
+            escape(str(entry.get("exit_code"))),
+            escape(str(entry.get("duration_ms"))),
+            escape(" ".join(str(part) for part in entry.get("argv", []))),
+        )
+    console.print(table, crop=False)
 
 
 @audit_app.command("tail")

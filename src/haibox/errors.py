@@ -26,6 +26,12 @@ class ScopeError(HAIBOXError):
     """Invalid scope definition."""
 
 
+class ScopeDeniedError(ScopeError):
+    """A command was refused because a target is outside the authorised scope."""
+
+    exit_code = 3
+
+
 class EngagementError(HAIBOXError):
     """Engagement lifecycle error."""
 

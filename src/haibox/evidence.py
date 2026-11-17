@@ -48,6 +48,9 @@ class EvidenceEntry:
     added_at: str
     note: str = ""
     tags: list[str] = field(default_factory=list)
+    # The authorised command that produced this file, when the operator says
+    # so.  Empty is a valid state; it means the provenance is unrecorded.
+    command_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +62,7 @@ class EvidenceEntry:
             "added_at": self.added_at,
             "note": self.note,
             "tags": self.tags,
+            "command_id": self.command_id,
         }
 
     @classmethod
@@ -76,6 +80,7 @@ class EvidenceEntry:
                 added_at=str(raw["added_at"]),
                 note=str(raw.get("note", "")),
                 tags=[str(tag) for tag in raw_tags],
+                command_id=str(raw.get("command_id", "")),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise EvidenceError("invalid evidence manifest entry") from exc
@@ -149,6 +154,7 @@ class EvidenceStore:
         *,
         note: str = "",
         tags: list[str] | None = None,
+        command_id: str = "",
     ) -> EvidenceEntry:
         self._ensure_root()
         source = source.expanduser()
@@ -229,6 +235,7 @@ class EvidenceStore:
             added_at=iso_now(),
             note=note,
             tags=sorted(set(tags or [])),
+            command_id=command_id.strip(),
         )
         payload = self._load()
         payload["entries"].append(entry.to_dict())

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import typer
@@ -20,6 +21,7 @@ from haibox.engagement import EngagementManager
 from haibox.errors import EngagementError, ValidationError
 from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
+from haibox.utils.time import parse_timestamp
 
 engagement_app = typer.Typer(help="Create and manage engagements.")
 console = Console()
@@ -42,6 +44,17 @@ def _scope(
         raise ValidationError(f"invalid scope: {exc}") from exc
 
 
+def _parse_time(value: str | None, flag: str) -> datetime | None:
+    """Parse an ISO-8601 timestamp that must carry a timezone."""
+
+    if value is None:
+        return None
+    try:
+        return parse_timestamp(value)
+    except ValueError as exc:
+        raise ValidationError(f"{flag}: {exc}") from exc
+
+
 @engagement_app.command("init")
 def engagement_init(
     ctx: typer.Context,
@@ -58,6 +71,26 @@ def engagement_init(
         None, "--allowed-port", "-p", help="Allowed port. Repeat as needed."
     ),
     scope_notes: str = typer.Option("", "--scope-notes", help="Scope notes."),
+    authorized_by: str = typer.Option(
+        "",
+        "--authorized-by",
+        help="Person or role that authorised this engagement (recorded in the scope).",
+    ),
+    authorization_ref: str = typer.Option(
+        "",
+        "--authorization-ref",
+        help="Ticket, contract, or statement-of-work reference for the authorisation.",
+    ),
+    not_before: str | None = typer.Option(
+        None,
+        "--not-before",
+        help="ISO-8601 timestamp with timezone before which the scope is not valid.",
+    ),
+    expires: str | None = typer.Option(
+        None,
+        "--expires",
+        help="ISO-8601 timestamp with timezone after which the scope is not valid.",
+    ),
     image: str | None = typer.Option(None, "--image", help="Override the profile image."),
     cpus: float | None = typer.Option(None, "--cpus", help="CPU limit."),
     memory: str | None = typer.Option(None, "--memory", help="Memory limit, e.g. 4g."),
@@ -100,6 +133,8 @@ def engagement_init(
             raise ValidationError(f"invalid healthcheck: {exc}") from exc
     manager = EngagementManager(obj.paths)
     profile_name = profile or obj.config.defaults.profile
+    not_before_at = _parse_time(not_before, "--not-before")
+    expires_at = _parse_time(expires, "--expires")
     try:
         engagement = manager.create(
             engagement_id,
@@ -114,6 +149,10 @@ def engagement_init(
             gid=gid,
             notes=notes,
             healthcheck=healthcheck,
+            authorized_by=authorized_by,
+            authorization_ref=authorization_ref,
+            not_before=not_before_at,
+            expires=expires_at,
             set_current=not no_current,
         )
     except PydanticValidationError as exc:
@@ -129,6 +168,7 @@ def engagement_init(
     console.print(f"  workspace: {obj.paths.workspace_dir(engagement.id)}")
     console.print(f"  scope:     {obj.paths.scope_file(engagement.id)}")
     console.print(f"  container: {engagement.runtime.container_name}")
+    console.print(f"  scope hash: {engagement.scope_hash}")
 
 
 @engagement_app.command("list")

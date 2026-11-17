@@ -23,7 +23,15 @@ from haibox.cli.context import AppContext, get_context
 from haibox.engagement import EngagementManager
 from haibox.errors import ScopeError
 from haibox.models import Scope
-from haibox.scope import ScopeDiff, ScopeMatcher, diff_scopes, scope_to_json, validate_scope
+from haibox.scope import (
+    ScopeDiff,
+    ScopeMatcher,
+    check_scope_window,
+    compute_scope_hash,
+    diff_scopes,
+    scope_to_json,
+    validate_scope,
+)
 from haibox.utils.time import iso_now
 
 scope_app = typer.Typer(help="Inspect, validate, and edit engagement scope.")
@@ -183,6 +191,114 @@ def scope_validate(
     _report_validation(result, as_json=obj.json_output, subject=subject)
     if not result.valid:
         raise typer.Exit(code=1)
+
+
+@scope_app.command("binding")
+def scope_binding(
+    ctx: typer.Context,
+    engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
+) -> None:
+    """Show whether the scope file matches the hash in the audit chain.
+
+    Exits 1 when the scope is unbound, drifted, or outside its window, so the
+    check can gate a script the same way the runtime gates a container.
+    """
+
+    obj = get_context(ctx)
+    manager = EngagementManager(obj.paths)
+    resolved = _engagement_id(obj, engagement_id)
+    scope = manager.scope(resolved)
+    recorded = manager.scope_binding(resolved)
+    actual = compute_scope_hash(scope)
+    window = check_scope_window(scope)
+    bound = recorded is not None and recorded == actual
+    if obj.json_output:
+        ui.console.print_json(
+            json.dumps(
+                {
+                    "engagement": resolved,
+                    "bound": bound,
+                    "recorded_hash": recorded,
+                    "actual_hash": actual,
+                    "window_open": window.active,
+                    "window_reason": window.reason,
+                    "authorized_by": scope.authorized_by,
+                    "authorization_ref": scope.authorization_ref,
+                    "not_before": scope.not_before.isoformat() if scope.not_before else None,
+                    "expires": scope.expires.isoformat() if scope.expires else None,
+                },
+                sort_keys=True,
+            )
+        )
+    else:
+        console.print(f"engagement:   {escape(resolved)}")
+        console.print(f"recorded:     {escape(recorded or '(none: scope is not bound)')}")
+        console.print(f"actual:       {actual}")
+        console.print(f"window:       {escape(window.reason)}")
+        if scope.authorized_by:
+            console.print(f"authorised by: {escape(scope.authorized_by)}")
+        if scope.authorization_ref:
+            console.print(f"reference:    {escape(scope.authorization_ref)}")
+        if bound and window.active:
+            console.print("[haibox.ok]scope is bound and its window is open[/haibox.ok]")
+        elif not bound:
+            console.print(
+                "[haibox.err]scope is not bound to the audit chain; "
+                "review it and run 'haibox scope bind'[/haibox.err]"
+            )
+    obj.audit(
+        "scope.binding_checked",
+        engagement=resolved,
+        data={
+            "bound": bound,
+            "recorded_hash": recorded,
+            "actual_hash": actual,
+            "window_open": window.active,
+        },
+    )
+    if not bound or not window.active:
+        raise typer.Exit(code=1)
+
+
+@scope_app.command("bind")
+def scope_bind(
+    ctx: typer.Context,
+    engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt."),
+    allow_empty: bool = typer.Option(
+        False, "--allow-empty", help="Accept a scope that allows no targets."
+    ),
+) -> None:
+    """Attest the current scope file and record its hash in the audit chain.
+
+    This is the explicit re-attestation path: it never bypasses validation and
+    it refuses a file that no longer matches the frozen snapshot, so a swapped
+    scope must go through ``scope edit`` (which shows the diff) first.
+    """
+
+    obj = get_context(ctx)
+    manager = EngagementManager(obj.paths)
+    resolved = _engagement_id(obj, engagement_id)
+    current = manager.scope(resolved)
+    validation = validate_scope(current, allow_empty=allow_empty)
+    if not validation.valid:
+        _report_validation(validation, as_json=False, subject=str(obj.paths.scope_file(resolved)))
+        console.print("[haibox.err]not bound[/haibox.err]")
+        raise typer.Exit(code=1)
+    actual = compute_scope_hash(validation.normalised)
+    if manager.scope_binding(resolved) == actual:
+        console.print("[haibox.muted]scope is already bound to this hash[/haibox.muted]")
+        return
+    window = check_scope_window(validation.normalised)
+    if not yes:
+        typer.confirm(
+            f"Attest the current scope for {resolved}? Window: {window.reason}",
+            abort=True,
+        )
+    manager.set_scope(resolved, validation.normalised)
+    console.print(f"Scope bound for [bold]{resolved}[/bold] ({actual})")
+    if not window.active:
+        console.print(f"[haibox.warn]warning:[/haibox.warn] {escape(window.reason)}")
 
 
 @scope_app.command("diff")

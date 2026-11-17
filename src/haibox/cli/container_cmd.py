@@ -32,6 +32,9 @@ def _spec(obj: AppContext, engagement: Engagement) -> ContainerSpec:
 
 
 def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerRuntime, str]:
+    # Fail closed before any container work: an unbound, expired, or drifted
+    # scope must not be able to reach a runner.
+    EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     info = runtime.inspect_container_optional(spec.name)
@@ -62,6 +65,7 @@ def container_create(
 
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
+    EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     if runtime.inspect_container_optional(spec.name) is not None:
@@ -85,6 +89,7 @@ def container_start(
 
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
+    EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     runtime.start_container(spec.name)
@@ -117,6 +122,7 @@ def container_restart(
 
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
+    EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     runtime.restart_container(spec.name)

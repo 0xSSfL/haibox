@@ -1,0 +1,158 @@
+"""Command log and its link into the audit chain (A2)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from haibox.audit import AuditLog
+from haibox.commandlog import CommandLog
+from haibox.errors import AuditError
+from haibox.utils.redact import REDACTED, redact_args
+
+
+def _log(tmp_path: Path) -> CommandLog:
+    return CommandLog(tmp_path / "commands.jsonl")
+
+
+def _append(log: CommandLog, **kwargs):
+    defaults = {
+        "engagement": "demo",
+        "container": "haibox-demo",
+        "argv": ["nmap", "-sV", "10.10.20.5"],
+        "action_class": "enumerate",
+        "scope_decision": {"skipped": False},
+        "exit_code": 0,
+        "duration_ms": 12,
+    }
+    return log.append(**{**defaults, **kwargs})
+
+
+def test_entries_form_a_hash_chain(tmp_path: Path) -> None:
+    log = _log(tmp_path)
+    first = _append(log)
+    second = _append(log, argv=["whoami"])
+
+    assert (first.seq, second.seq) == (1, 2)
+    assert first.prev_hash == "0" * 64
+    assert second.prev_hash == first.hash
+    assert first.id != second.id
+
+    verification = log.verify()
+    assert verification.valid
+    assert verification.entries == 2
+    assert verification.last_hash == second.hash
+
+
+def test_argv_and_decision_are_redacted(tmp_path: Path) -> None:
+    log = _log(tmp_path)
+    entry = _append(
+        log,
+        argv=["curl", "--password", "hunter2", "https://a:b@10.10.20.5"],
+        scope_decision={"reason": "token=hunter2"},
+    )
+
+    argv = json.dumps(entry.argv)
+    assert "hunter2" not in argv
+    assert "a:b@" not in argv
+    assert REDACTED in argv
+    # The shape of the vector is preserved so the entry is still readable.
+    assert entry.argv[0] == "curl"
+    assert entry.argv[2] == "***REDACTED***"
+    assert "hunter2" not in json.dumps(entry.scope_decision)
+
+
+def test_edited_entry_breaks_the_chain(tmp_path: Path) -> None:
+    log = _log(tmp_path)
+    _append(log)
+    _append(log, argv=["whoami"])
+
+    lines = log.path.read_text(encoding="utf-8").splitlines()
+    payload = json.loads(lines[0])
+    payload["exit_code"] = 99
+    lines[0] = json.dumps(payload)
+    log.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    verification = log.verify()
+    assert not verification.valid
+    assert "invalid hash" in (verification.error or "")
+
+
+def test_audit_reference_to_a_missing_entry_is_refused(tmp_path: Path) -> None:
+    log = _log(tmp_path)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    _append(log)
+
+    audit.append(
+        "command.executed", engagement="demo", data={"command_hash": "f" * 64}
+    )
+
+    verification = log.verify(audit)
+    assert not verification.valid
+    assert not verification.audit_linked
+    assert "referenced 0 time" in (verification.error or "")
+
+
+def test_audit_back_links_are_required(tmp_path: Path) -> None:
+    log = _log(tmp_path)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    first = _append(log)
+    second = _append(log, argv=["whoami"])
+
+    audit.append(
+        "command.executed",
+        engagement="demo",
+        data={"command_id": first.id, "command_hash": first.hash},
+    )
+
+    verification = log.verify(audit)
+    assert not verification.valid
+    assert not verification.audit_linked
+    assert second.id in (verification.error or "")
+
+    audit.append(
+        "command.executed",
+        engagement="demo",
+        data={"command_id": second.id, "command_hash": second.hash},
+    )
+    assert log.verify(audit).valid
+
+
+def test_duplicate_audit_reference_is_refused(tmp_path: Path) -> None:
+    log = _log(tmp_path)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    entry = _append(log)
+    for _ in range(2):
+        audit.append(
+            "command.executed",
+            engagement="demo",
+            data={"command_id": entry.id, "command_hash": entry.hash},
+        )
+
+    verification = log.verify(audit)
+    assert not verification.valid
+    assert "exactly one" in (verification.error or "")
+
+
+def test_symlinked_log_is_refused(tmp_path: Path) -> None:
+    target = tmp_path / "target.jsonl"
+    target.write_text("", encoding="utf-8")
+    link = tmp_path / "commands.jsonl"
+    link.symlink_to(target)
+
+    with pytest.raises(AuditError, match="symbolic link"):
+        CommandLog(link).read()
+
+
+def test_log_file_is_private(tmp_path: Path) -> None:
+    log = _log(tmp_path)
+    _append(log)
+    assert log.path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_flag_and_its_value_are_both_redacted() -> None:
+    assert redact_args(["tool", "--token", "abc123"]) == ["tool", "--token", REDACTED]
+    assert redact_args(["tool", "--token=abc123"]) == ["tool", f"--token={REDACTED}"]
+    assert redact_args(["tool", "-p", "443"]) == ["tool", "-p", "443"]
