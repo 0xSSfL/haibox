@@ -104,12 +104,17 @@ are in [`image-catalog.md`](image-catalog.md); they are analysed in
 [`vulnerability-risk-register.md`](vulnerability-risk-register.md) and are not
 suppressed.
 
-The 2026-11-17 rebuild removed the last language-package findings at
-HIGH/CRITICAL (the `dirsearch` native Rust tree, which could never be built in
-the image) and every CRITICAL finding. The MEDIUM and UNKNOWN Go findings
-remain and are tracked in the risk register; they do not count towards the
-gate. The six catalog images now report 144, 146, 145, 214, 145, and 217 HIGH
-findings with 0 CRITICAL each, all Debian packages.
+Two rebuilds cleared the Trivy CRITICAL findings. The 2026-11-13 Go-tool
+rebuild removed the three Go CRITICAL groups that the 2026-11-09 baseline
+carried (`labstack/echo/v4` in `dalfox`, `jackc/pgx/v5` in `katana`), and the
+2026-11-17 package-removal rebuild removed the Debian ones (`liblmdb0` and
+`libxml2`) together with the last language-package findings at HIGH/CRITICAL
+(the `dirsearch` native Rust tree, which could never be built in the image).
+The MEDIUM and UNKNOWN Go findings remain and are tracked in the risk
+register; they do not count towards the gate. The six catalog images now
+report 144, 146, 145, 214, 145, and 217 HIGH findings with 0 Trivy CRITICAL
+each, all Debian packages; Grype's severity mapping still rates the same
+Debian advisories Critical (28 matches per image).
 
 ## M2 — Scope enforcement and trusted storage (current)
 

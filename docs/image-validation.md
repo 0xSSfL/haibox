@@ -380,7 +380,7 @@ this as the remaining M1 blocker.
 | Trivy language-package findings (HIGH/CRITICAL) | 0 in every image (Go binaries and the `dirsearch` Rust tree) |
 | Suppressed findings | 25 secret findings removed in each of the three images that carry a scoped ignore file (Web Security, OSINT, Full); **0 vulnerability findings removed** |
 
-This rebuild removes the last CRITICAL findings from the catalog. Trivy
+This rebuild removes the last Trivy CRITICAL findings from the catalog. Trivy
 reports no CRITICAL finding in any of the six images; Grype's severity
 mapping rates the same Debian OS advisories Critical (28 matches per image),
 which is a difference in the databases' severity mapping over one OS
@@ -389,12 +389,14 @@ finding:
 
 - `liblmdb0` (CVE-2019-16224, CVE-2019-16225, CVE-2019-16227 CRITICAL, plus
   CVE-2019-16226 and CVE-2019-16228 HIGH) was pulled by
-  `knot-dnsutils` through `libknot15` and by `samba-common-bin` through
-  `samba-libs` → `libldb2`. The Debian security tracker lists the five 2019
+  `knot-dnsutils` through `libknot15`, and by `samba-common-bin` and
+  `smbclient` alike through `samba-libs` → `libldb2`. The Debian security tracker lists the five 2019
   LMDB advisories as `open` for trixie **and** for sid and forky: upstream
   LMDB has not shipped a fix, so no snapshot can remove them.
-- `libxml2` (CVE-2026-6653 CRITICAL, plus seven HIGH) was pulled by
-  `smbclient` through `libarchive13t64`. Its fix exists only in sid and forky
+- `libxml2` (CVE-2026-6653 CRITICAL, plus CVE-2026-74860, CVE-2026-86138,
+  CVE-2026-86139, CVE-2026-86140, CVE-2026-86142, CVE-2026-86143, and
+  CVE-2026-86144 as HIGH) was pulled by `smbclient` through
+  `libarchive13t64`. Its fix exists only in sid and forky
   (`2.14.5+dfsg`, `2.15.4+dfsg`), never in trixie.
 
 The chains were removed instead of the findings being suppressed:
@@ -407,7 +409,8 @@ The chains were removed instead of the findings being suppressed:
 - `ad-security` and `full` drop `samba-common-bin` and `smbclient`. SMB
   assessment is covered by Impacket, which the images already install
   (`smbclient.py`, `net.py`). `samba-common-bin` also brought
-  `libcups2t64` (2 HIGH) and its `libncurses6` dependency (1 HIGH).
+  `libcups2t64` (2 HIGH) and `libncurses6` (1 HIGH), which it depends on
+  directly.
 - `web-security` drops the vendored `dirsearch` native Rust tree. The optional
   native engine needs CPython 3.14 (the image ships 3.13) and a Rust
   toolchain (not installed), so it can never be built or loaded here. The
