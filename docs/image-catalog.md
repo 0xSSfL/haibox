@@ -90,8 +90,10 @@ residue are recorded in
 [`docs/image-validation.md`](image-validation.md) and
 [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
 
-The 2026-11-13 Web Security rebuild removed every finding in the seven Go
-binaries, so its row is current. OSINT and Full are built from
+The 2026-11-13 Web Security rebuild removed every finding at HIGH/CRITICAL
+in the seven Go binaries (the MEDIUM, LOW, and UNKNOWN Go findings remain and
+are tracked in the risk register; they do not count towards the gate), so its
+row is current. OSINT and Full are built from
 `haibox/web-security:0.1.0` and were rebuilt with it on 2026-11-17, so
 their rows are current as well and carry no language-package finding at
 HIGH/CRITICAL.

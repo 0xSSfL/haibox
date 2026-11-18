@@ -434,7 +434,7 @@ The gate remains red. Every remaining HIGH finding is a Debian OS package
 whose advisory is still `open` in the trixie-security snapshot the catalog
 pins. Per image, 41–43 distinct advisories remain: 24 or 25 of them have a fix
 in sid or forky only — releases the catalog does not build from — and the
-remaining 17 or 18 have no fix recorded in any Debian release. The 2026-11-17
+remaining 17 or 18 have no applicable fix. The 2026-11-17
 snapshot carries the same versions as 2026-11-08 for all 44 packages
 implicated in the remaining findings (checked in both trixie main and
 trixie-security), so a newer triage snapshot removes none of them either. The base layer is the bulk of the residue: the
@@ -465,9 +465,9 @@ pinned tools.
 | `image verify` | Passed (18 tools) | Passed (12 tools) | Passed (15 tools) | Passed (5 tools) | Passed (6 tools) | Passed (31 tools) |
 | Trivy HIGH/CRITICAL | 144 (144 HIGH, 0 CRIT) | 146 (146 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 214 (214 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 217 (217 HIGH, 0 CRIT) |
 | Debian OS findings | 144 (144 HIGH, 0 CRIT) | 146 (146 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 214 (214 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 217 (217 HIGH, 0 CRIT) |
-| Language module findings | 0 | 0 | 0 | 0 | 0 | 0 |
+| Language module findings (HIGH/CRITICAL) | 0 | 0 | 0 | 0 | 0 | 0 |
 | Scoped secret suppressions | 0 | 0 | 25 removed (0 remaining) | 0 | 25 removed (0 remaining) | 25 removed (0 remaining) |
-| Gate status | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) |
+| Gate status | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) |
 
 No catalog image carries a CRITICAL finding any more, and Trivy reports no
 language-package finding at HIGH/CRITICAL in any image. Every remaining HIGH
@@ -502,5 +502,6 @@ CRITICAL) plus 25 secret findings under `/opt/nuclei-templates`. The scoped
 suppression file removed all 25 secret findings and no vulnerability findings.
 Those package and Go-module findings are why the base moved to Debian 13.
 The 2026-11-17 rebuild removed every CRITICAL finding and every
-language-package finding from the catalog; the scan is still not green on the
-Debian HIGH residue described above.
+language-package finding at HIGH/CRITICAL from the catalog; the MEDIUM, LOW,
+and UNKNOWN Go findings remain and do not count towards the gate. The scan is
+still not green on the Debian HIGH residue described above.
