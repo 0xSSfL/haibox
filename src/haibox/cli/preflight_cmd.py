@@ -31,6 +31,7 @@ from haibox.commandlog import CommandLog
 from haibox.engagement import EngagementManager
 from haibox.errors import EngagementError, HAIBOXError, ImageError, ScopeError
 from haibox.evidence import EvidenceStore
+from haibox.findings import FindingStore
 from haibox.images.builder import ImageBuilder
 from haibox.images.catalog import ImageCatalog
 from haibox.models import Engagement, Scope
@@ -115,6 +116,13 @@ def _engagement_checks(obj: AppContext, engagement: Engagement) -> list[dict[str
             ),
         )
     )
+
+    try:
+        findings = FindingStore(obj.paths.findings_file(engagement.id).parent).list()
+    except HAIBOXError as exc:
+        checks.append(_check("findings", False, str(exc)))
+    else:
+        checks.append(_check("findings", True, f"{len(findings)} recorded"))
 
     workspace = obj.paths.workspace_dir(engagement.id)
     checks.append(

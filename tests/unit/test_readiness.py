@@ -100,6 +100,25 @@ def test_preflight_fails_on_a_tampered_evidence_file(
     assert _check(result, "evidence manifest")["ok"] is False
 
 
+def test_preflight_reads_the_findings_manifest(
+    cli_runner: CliRunner, paths: Paths, engagement, cli: FakeRuntime
+) -> None:
+    result = invoke(cli_runner, paths, "preflight", "--json")
+    assert result.exit_code == 0, result.output
+    assert _check(result, "findings")["ok"] is True
+
+
+def test_preflight_fails_on_a_corrupt_findings_manifest(
+    cli_runner: CliRunner, paths: Paths, engagement, cli: FakeRuntime
+) -> None:
+    paths.findings_file("demo").write_text("{not json", encoding="utf-8")
+
+    result = invoke(cli_runner, paths, "preflight", "--json")
+
+    assert result.exit_code == 1
+    assert _check(result, "findings")["ok"] is False
+
+
 def test_preflight_fails_when_the_image_is_missing(
     cli_runner: CliRunner, paths: Paths, engagement, cli: FakeRuntime
 ) -> None:
