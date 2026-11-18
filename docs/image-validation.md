@@ -493,6 +493,24 @@ The previous matrix (2026-11-09) is kept below for history.
 
 ### Catalog scan and verification matrix (2026-11-09)
 
+| Check | Core | Network Security | Web Security | AD Security | OSINT | Full |
+|---|---|---|---|---|---|---|
+| Build | Passed | Passed | Passed | Passed | Passed | Passed |
+| Manifest-list digest | `sha256:962ce703…d68c5fc` | `sha256:75a634b4…effcd3` | `sha256:5dfddb51…520b9aa` | `sha256:8cef90b5…effaf3d9` | `sha256:baf53815…c000d3c5` | `sha256:bfac7833…be69dd2b` |
+| `image verify` | Passed (18 tools) | Passed (12 tools) | Passed (15 tools) | Passed (5 tools) | Passed (6 tools) | Passed (31 tools) |
+| Trivy HIGH/CRITICAL | 82 (82 HIGH, 0 CRIT) | 87 (84 HIGH, 3 CRIT) | 165 (162 HIGH, 3 CRIT) | 98 (94 HIGH, 4 CRIT) | 165 (162 HIGH, 3 CRIT) | 181 (174 HIGH, 7 CRIT) |
+| Debian OS findings | 82 (82 HIGH, 0 CRIT) | 87 (84 HIGH, 3 CRIT) | 83 (83 HIGH, 0 CRIT) | 98 (94 HIGH, 4 CRIT) | 83 (83 HIGH, 0 CRIT) | 99 (95 HIGH, 4 CRIT) |
+| Language module findings | 0 | 0 | 82 (79 HIGH, 3 CRIT) | 0 | 82 (79 HIGH, 3 CRIT) | 82 (79 HIGH, 3 CRIT) |
+| Scoped secret suppressions | 0 | 0 | 25 removed (0 remaining) | 0 | 25 removed (0 remaining) | 25 removed (0 remaining) |
+| Gate status | Open (Debian debt) | Open (liblmdb0) | Open (Go modules) | Open (liblmdb0, libxml2) | Open (Go modules) | Open (combined) |
+
+This is the matrix as it stood on 2026-11-09, before the 2026-11-13 Web
+Security Go-tool rebuild and the 2026-11-17 rebuild. The Web Security column
+was superseded by the [2026-11-13 Go-tool rebuild](#2026-11-13-web-security-go-tool-rebuild):
+147 HIGH, 0 CRITICAL, and no language-module finding left. The other five
+columns were unaffected by that rebuild. The matrix above is the history; the
+current results are in the 2026-11-17 matrix further up this page.
+
 All six images use the same Debian snapshot (`20261108T000000Z`) and base digest as Web Security.
 Core installs only shell, file, and network triage packages. Network Security
 adds capture, DNS, discovery, and service-triage packages on top of Core.
