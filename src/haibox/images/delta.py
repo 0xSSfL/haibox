@@ -15,7 +15,7 @@ import json
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, TypeGuard
 
 API_VERSION = "haibox-scan-summary/v1"
@@ -94,14 +94,32 @@ def delta(
     """Compare identities, filter results by severity, and count new findings by severity."""
     if baseline is None:
         return ScanDelta([], [], [], {}, baseline_missing=True)
+    if baseline.image != current.image:
+        raise ValueError(
+            f"baseline is for {baseline.image!r} but the current scan is for "
+            f"{current.image!r}; comparing them would invent findings"
+        )
 
     before = {finding.id: finding for finding in baseline.findings}
     after = {finding.id: finding for finding in current.findings}
-    new = _select(after, after.keys() - before.keys(), severities)
+    new: list[Finding] = []
+    unchanged: list[Finding] = []
+    for key, finding in sorted(after.items()):
+        if finding.severity not in severities:
+            continue
+        previous = before.get(key)
+        if previous is None:
+            new.append(finding)
+        elif previous.severity not in severities:
+            # The identity was below the gate and is now above it: the same
+            # advisory got worse, which a plain set difference would miss.
+            new.append(finding)
+        else:
+            unchanged.append(finding)
     return ScanDelta(
         new=new,
         resolved=_select(before, before.keys() - after.keys(), severities),
-        unchanged=_select(after, after.keys() & before.keys(), severities),
+        unchanged=unchanged,
         regressed_by_severity=dict(Counter(finding.severity for finding in new)),
     )
 
@@ -158,9 +176,13 @@ def _vulnerability(
     version: str,
     target: str,
     identity: str,
-) -> Finding | None:
-    if not package or severity not in _SEVERITY_RANK:
-        return None
+) -> Finding:
+    if not package:
+        raise ValueError("scanner row has no package name")
+    if severity not in _SEVERITY_RANK:
+        # Silently skipping an unparseable severity would make a report look
+        # clean when the scanner actually reported something.
+        raise ValueError(f"scanner row has an unknown severity {severity!r}")
     finding_id = (
         f"{advisory}:{package}"
         if advisory
@@ -170,16 +192,16 @@ def _vulnerability(
 
 
 def _summary(image: str, timestamp: str, findings: Iterator[Finding]) -> ScanSummary:
+    if not image:
+        raise ValueError("scan report has no image name")
     best: dict[str, Finding] = {}
     for finding in findings:
         previous = best.get(finding.id)
         if previous is None or _SEVERITY_RANK[finding.severity] > _SEVERITY_RANK[previous.severity]:
             best[finding.id] = finding
-    return ScanSummary(
-        image or "unknown",
-        timestamp if _is_timestamp(timestamp) else datetime.now(UTC).isoformat(),
-        [best[key] for key in sorted(best)],
-    )
+    if not _is_timestamp(timestamp):
+        raise ValueError("scan report has no timestamp with a timezone")
+    return ScanSummary(image, timestamp, [best[key] for key in sorted(best)])
 
 
 def _trivy_findings(report: dict[str, Any]) -> Iterator[Finding]:
@@ -198,8 +220,7 @@ def _trivy_findings(report: dict[str, Any]) -> Iterator[Finding]:
                 target=target,
                 identity=_text(entry.get("Title")) or _text(entry.get("Description")),
             )
-            if finding is not None:
-                yield finding
+            yield finding
         for entry in _entries(result.get("Secrets")):
             severity = _text(entry.get("Severity")).upper()
             rule = _text(entry.get("RuleID")) or _text(entry.get("Title"))

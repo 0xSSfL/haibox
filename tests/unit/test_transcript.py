@@ -11,15 +11,17 @@ from haibox.audit import AuditLog
 from haibox.commandlog import CommandLog
 from haibox.evidence import EvidenceStore
 from haibox.paths import Paths
+from haibox.runtime.base import ExecResult
 from haibox.transcript import (
     capture,
     container_path,
-    redact_file,
+    read_untrusted,
+    redact_bytes,
     wrap_argv,
     wrap_interactive,
 )
 from haibox.utils.redact import REDACTED
-from tests.conftest import invoke
+from tests.conftest import TEST_GID, TEST_UID, invoke
 from tests.fakes import FakeRuntime
 
 FIXED_NAME = "session-test.log"
@@ -27,8 +29,6 @@ FIXED_NAME = "session-test.log"
 
 @pytest.fixture
 def fixed_transcript_name(monkeypatch: pytest.MonkeyPatch) -> str:
-    """Pin the generated name so a test can pre-create the file the runner writes."""
-
     monkeypatch.setattr(
         "haibox.cli.execution_cmd.transcript_name",
         lambda prefix="session": FIXED_NAME,
@@ -36,13 +36,39 @@ def fixed_transcript_name(monkeypatch: pytest.MonkeyPatch) -> str:
     return FIXED_NAME
 
 
-def _seed_transcript(paths: Paths, text: str, engagement_id: str = "demo") -> Path:
-    log_dir = paths.workspace_dir(engagement_id) / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = log_dir / FIXED_NAME
-    path.write_text(text, encoding="utf-8")
-    path.chmod(0o600)
-    return path
+@pytest.fixture
+def recorder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend the runner has ``script``; the probe itself is tested separately."""
+
+    monkeypatch.setattr(
+        "haibox.cli.execution_cmd._recorder_available", lambda runtime, name: True
+    )
+
+
+class RecordingRuntime(FakeRuntime):
+    """Fake runtime whose ``script`` invocation writes a transcript, like the real one.
+
+    The file is created *during* the call, so a test that only pre-creates it
+    would not prove that the CLI prepared the directory or that capture reads
+    what the recorder produced.
+    """
+
+    def __init__(self, log_dir: Path, payload: bytes) -> None:
+        super().__init__()
+        self.log_dir = log_dir
+        self.payload = payload
+        self.transcript_calls: list[tuple[str, ...]] = []
+
+    def exec_capture(
+        self, name: str, command: list[str], timeout: int | None = None
+    ) -> ExecResult:
+        if command[:1] == ["script"]:
+            self.transcript_calls.append(tuple(command))
+            target = self.log_dir / Path(command[-1]).name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self.payload)
+            target.chmod(0o600)
+        return super().exec_capture(name, command, timeout)
 
 
 def test_wrap_argv_quotes_the_command() -> None:
@@ -58,39 +84,61 @@ def test_wrap_argv_quotes_embedded_spaces() -> None:
     assert wrapped[4] == "sh -c 'echo hello world'"
 
 
-def test_wrap_interactive_keeps_the_shell() -> None:
+def test_wrap_interactive_passes_the_shell_with_dash_c() -> None:
+    # util-linux `script` rejects a positional command after the file, so the
+    # shell must go through -c.
     assert wrap_interactive(container_path("x.log")) == [
         "script",
         "-q",
         "-e",
-        "/workspace/logs/x.log",
+        "-c",
         "/bin/bash",
+        "/workspace/logs/x.log",
     ]
 
 
-def test_redact_file_scrubs_and_reports(tmp_path: Path) -> None:
-    path = tmp_path / "session.log"
-    path.write_text(
-        "nmap --password hunter2 10.10.20.5\ntoken=abc123\n", encoding="utf-8"
-    )
+def test_redact_bytes_scrubs_and_counts() -> None:
+    data = b"nmap --password hunter2 10.10.20.5\ntoken=abc123\n"
 
-    size, redactions = redact_file(path)
+    redacted, redactions = redact_bytes(data)
 
-    text = path.read_text(encoding="utf-8")
+    text = redacted.decode()
     assert "hunter2" not in text
     assert "abc123" not in text
     assert REDACTED in text
     assert redactions >= 1
-    assert size == len(text.encode("utf-8"))
-    assert path.stat().st_mode & 0o777 == 0o600
-
-    # Idempotent: a second pass must not count the existing markers again.
-    assert redact_file(path)[1] == 0
+    # Idempotent: existing markers are not counted again.
+    assert redact_bytes(redacted)[1] == 0
 
 
-def test_capture_stores_a_redacted_transcript_and_links_the_command(
-    tmp_path: Path,
-) -> None:
+def test_read_untrusted_refuses_a_symlink(tmp_path: Path) -> None:
+    target = tmp_path / "host-file"
+    target.write_text("host data", encoding="utf-8")
+    link = tmp_path / "session.log"
+    link.symlink_to(target)
+
+    with pytest.raises(Exception, match="cannot open transcript"):
+        read_untrusted(link)
+    assert target.read_text(encoding="utf-8") == "host data"
+
+
+def test_read_untrusted_refuses_a_directory(tmp_path: Path) -> None:
+    directory = tmp_path / "session.log"
+    directory.mkdir()
+
+    with pytest.raises(Exception, match="not a regular file"):
+        read_untrusted(directory)
+
+
+def test_read_untrusted_refuses_an_oversized_file(tmp_path: Path) -> None:
+    path = tmp_path / "session.log"
+    path.write_bytes(b"x" * 64)
+
+    with pytest.raises(Exception, match="larger than"):
+        read_untrusted(path, max_bytes=16)
+
+
+def test_capture_redacts_stores_and_removes_the_workspace_copy(tmp_path: Path) -> None:
     log_dir = tmp_path / "workspace" / "logs"
     log_dir.mkdir(parents=True)
     source = log_dir / "session.log"
@@ -104,16 +152,37 @@ def test_capture_stores_a_redacted_transcript_and_links_the_command(
     assert result.evidence.command_id == "cmd-000002-deadbeef"
     assert result.evidence.tags == ["transcript"]
     assert result.redactions >= 1
-    assert "s3cr3t" not in source.read_text(encoding="utf-8")
+    assert result.removed is True
+    assert not source.exists()
     assert store.verify().valid
-    assert "s3cr3t" not in store.path_for(result.evidence).read_text(encoding="utf-8")
+    stored = store.path_for(result.evidence).read_text(encoding="utf-8")
+    assert "s3cr3t" not in stored
+    assert REDACTED in stored
+
+
+def test_capture_refuses_a_symlink_and_removes_it(tmp_path: Path) -> None:
+    log_dir = tmp_path / "workspace" / "logs"
+    log_dir.mkdir(parents=True)
+    vhost = tmp_path / "host-file"
+    vhost.write_text("host data", encoding="utf-8")
+    link = log_dir / "session.log"
+    link.symlink_to(vhost)
+
+    result = capture(EvidenceStore(tmp_path / "evidence"), link)
+
+    assert result.evidence is None
+    assert result.error is not None
+    # The link is gone; the file it pointed at is untouched.
+    assert not link.exists() and not link.is_symlink()
+    assert vhost.read_text(encoding="utf-8") == "host data"
+    assert EvidenceStore(tmp_path / "evidence").list() == []
 
 
 def test_capture_reports_a_missing_transcript(tmp_path: Path) -> None:
     result = capture(EvidenceStore(tmp_path / "evidence"), tmp_path / "missing.log")
 
     assert result.evidence is None
-    assert "was not written" in (result.error or "")
+    assert "cannot open transcript" in (result.error or "")
 
 
 def _events(paths: Paths) -> list[str]:
@@ -123,31 +192,47 @@ def _events(paths: Paths) -> list[str]:
     ]
 
 
-def test_run_with_transcript_records_evidence(
+def test_run_with_transcript_records_evidence_and_cleans_up(
     cli_runner: CliRunner,
     paths: Paths,
-    engagement,
     cli: FakeRuntime,
     fixed_transcript_name: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _seed_transcript(paths, "nmap --password hunter2 10.10.20.5:443\n")
+    engagement = _engagement(paths)
+    runtime = RecordingRuntime(
+        paths.workspace_dir(engagement.id) / "logs",
+        b"nmap --password hunter2 10.10.20.5:443\n",
+    )
+
+    def factory(settings, on_command=None, *, network_profile=None, runner=None):
+        del settings, runner, on_command, network_profile
+        return runtime
+
+    monkeypatch.setattr("haibox.cli.context.DockerCli", factory)
+    # The probe is exercised separately; this run is about capture.
+    monkeypatch.setattr(
+        "haibox.cli.execution_cmd._recorder_available", lambda runtime, name: True
+    )
 
     result = invoke(
         cli_runner, paths, "run", "--transcript", "--", "nmap", "10.10.20.5:443"
     )
 
     assert result.exit_code == 0, result.output
+    assert runtime.transcript_calls
     assert "transcript.captured" in _events(paths)
-    store = EvidenceStore(paths.evidence_dir("demo"))
+    store = EvidenceStore(paths.evidence_dir(engagement.id))
     entries = [entry for entry in store.list() if "transcript" in entry.tags]
     assert len(entries) == 1
-    command = CommandLog(paths.commands_file("demo")).read()[-1]
+    command = CommandLog(paths.commands_file(engagement.id)).read()[-1]
     assert entries[0].command_id == command["id"]
     stored = store.path_for(entries[0]).read_text(encoding="utf-8")
     assert "hunter2" not in stored
-    # The workspace copy is redacted too, so no raw secret survives the session.
-    workspace_copy = paths.workspace_dir("demo") / "logs" / fixed_transcript_name
-    assert "hunter2" not in workspace_copy.read_text(encoding="utf-8")
+    # The runner-written file does not survive; only the redacted evidence does.
+    assert not (paths.workspace_dir(engagement.id) / "logs" / fixed_transcript_name).exists()
+    verify = invoke(cli_runner, paths, "audit", "verify", "--engagement", "demo")
+    assert verify.exit_code == 0, verify.output
 
 
 def test_run_without_transcript_records_no_evidence(
@@ -161,38 +246,80 @@ def test_run_without_transcript_records_no_evidence(
     assert "script" not in wrapped
 
 
-def test_missing_recorder_does_not_fail_the_command(
+def test_a_missing_recorder_degrades_to_an_unrecorded_run(
     cli_runner: CliRunner,
     paths: Paths,
     engagement,
     cli: FakeRuntime,
-    fixed_transcript_name: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The fake never writes the file, which is what a missing `script` looks like.
+    monkeypatch.setattr(
+        "haibox.cli.execution_cmd._recorder_available", lambda runtime, name: False
+    )
+
     result = invoke(cli_runner, paths, "run", "--transcript", "--", "whoami")
 
     assert result.exit_code == 0, result.output
-    assert "transcript.failed" in _events(paths)
+    assert "unavailable" in result.output or "unavailable" in (result.stderr or "")
     assert EvidenceStore(paths.evidence_dir("demo")).list() == []
+    assert not any("script" in call[1] for call in cli.called("exec_capture"))
+
+
+def test_the_probe_uses_a_read_only_command(
+    cli_runner: CliRunner, paths: Paths, engagement, cli: FakeRuntime
+) -> None:
+    from haibox.cli.execution_cmd import _recorder_available
+
+    _recorder_available(cli, "haibox-demo")
+
+    calls = cli.called("exec_capture")
+    assert calls[-1][1] == ("/bin/sh", "-c", "command -v script >/dev/null 2>&1")
+
+
+def test_the_probe_failure_is_not_an_error(
+    cli_runner: CliRunner, paths: Paths, engagement, cli: FakeRuntime
+) -> None:
+    from haibox.cli.execution_cmd import _recorder_available
+
+    # No container exists in this fake, so the probe raises inside the helper.
+    assert _recorder_available(cli, "missing-container") is False
 
 
 def test_shell_with_transcript_records_evidence(
     cli_runner: CliRunner,
     paths: Paths,
-    engagement,
     cli: FakeRuntime,
     fixed_transcript_name: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _seed_transcript(paths, "$ whoami\nroot\n")
+    engagement = _engagement(paths)
+    runtime = RecordingRuntime(
+        paths.workspace_dir(engagement.id) / "logs", b"$ whoami\nroot\n"
+    )
+
+    def factory(settings, on_command=None, *, network_profile=None, runner=None):
+        del settings, runner, on_command, network_profile
+        return runtime
+
+    monkeypatch.setattr("haibox.cli.context.DockerCli", factory)
+    monkeypatch.setattr(
+        "haibox.cli.execution_cmd._recorder_available", lambda runtime, name: True
+    )
+    # The fake runtime has no interactive recorder; emulate the file and exit 0.
+    def fake_interactive(name: str, command: list[str]) -> int:
+        target = runtime.log_dir / Path(command[-1]).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"$ whoami\nroot\n")
+        return 0
+
+    monkeypatch.setattr(runtime, "exec_interactive", fake_interactive)
 
     result = invoke(cli_runner, paths, "shell", "--transcript")
 
     assert result.exit_code == 0, result.output
     assert "transcript.captured" in _events(paths)
-    entries = EvidenceStore(paths.evidence_dir("demo")).list()
+    entries = EvidenceStore(paths.evidence_dir(engagement.id)).list()
     assert [entry.tags for entry in entries] == [["transcript"]]
-    wrapped = cli.called("exec_interactive")[0][1]
-    assert wrapped[0] == "script"
 
 
 def test_shell_without_transcript_does_not_wrap(
@@ -202,3 +329,67 @@ def test_shell_without_transcript_does_not_wrap(
 
     assert result.exit_code == 0, result.output
     assert cli.called("exec_interactive")[0][1] == ("/bin/bash",)
+
+
+def test_exploit_is_not_confirmed_by_the_global_yes(
+    cli_runner: CliRunner, paths: Paths, engagement, cli: FakeRuntime
+) -> None:
+    result = invoke(
+        cli_runner,
+        paths,
+        "--yes",
+        "run",
+        "--action-class",
+        "exploit",
+        "whoami",
+        input_text="n\n",
+    )
+
+    assert result.exit_code == 1
+    assert not cli.called("exec_capture")
+    assert CommandLog(paths.commands_file("demo")).read() == []
+
+
+def _engagement(paths: Paths):
+    from haibox.engagement import EngagementManager
+
+    paths.ensure()
+    return EngagementManager(paths).create(
+        "demo",
+        name="Demo engagement",
+        scope=_scope(),
+        uid=TEST_UID,
+        gid=TEST_GID,
+        set_current=False,
+    )
+
+
+def _scope():
+    from haibox.models import Scope
+
+    return Scope(allowed=["10.10.20.5"], allowed_ports=[443])
+
+
+def test_workspace_log_directory_is_private(
+    cli_runner: CliRunner,
+    paths: Paths,
+    cli: FakeRuntime,
+    fixed_transcript_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engagement = _engagement(paths)
+    runtime = RecordingRuntime(paths.workspace_dir(engagement.id) / "logs", b"x\n")
+
+    def factory(settings, on_command=None, *, network_profile=None, runner=None):
+        del settings, runner, on_command, network_profile
+        return runtime
+
+    monkeypatch.setattr("haibox.cli.context.DockerCli", factory)
+    monkeypatch.setattr(
+        "haibox.cli.execution_cmd._recorder_available", lambda runtime, name: True
+    )
+
+    invoke(cli_runner, paths, "run", "--transcript", "--", "whoami")
+
+    log_dir = paths.workspace_dir(engagement.id) / "logs"
+    assert log_dir.stat().st_mode & 0o777 == 0o700

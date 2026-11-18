@@ -108,6 +108,12 @@ def _report_diff(diff: ScopeDiff) -> None:
         table.add_row("[haibox.err]port removed[/haibox.err]", str(port))
     if diff.notes_changed:
         table.add_row("[haibox.info]notes changed[/haibox.info]", "-")
+    if diff.authorized_by_changed:
+        table.add_row("[haibox.warn]authorised by changed[/haibox.warn]", "-")
+    if diff.authorization_ref_changed:
+        table.add_row("[haibox.warn]authorisation reference changed[/haibox.warn]", "-")
+    if diff.window_changed:
+        table.add_row("[haibox.warn]authorisation window changed[/haibox.warn]", "-")
     if not diff.changed:
         console.print("[haibox.muted]no differences[/haibox.muted]")
         return

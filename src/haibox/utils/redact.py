@@ -27,16 +27,20 @@ _SENSITIVE_KEY_PARTS = (
     "session",
 )
 
+# One name list drives text patterns, argv flags, and inline values, so the same
+# credential is redacted however it is spelled.
+_FLAG_NAMES = r"(?:password|passwd|pass|passphrase|token|api[-_]?key|secret)"
+_INLINE_FLAG_RE = re.compile(rf"(?i)^(--?{_FLAG_NAMES}=).*$")
+_NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+
 _FLAG_PATTERNS = [
-    re.compile(r"(?i)(--?(?:password|passwd|pass|token|api[-_]?key|secret)(?:=|\s+))([^\s]+)"),
+    re.compile(rf"(?i)(--?{_FLAG_NAMES}(?:=|\s+))([^\s]+)"),
     re.compile(r"(?i)(authorization:\s*(?:bearer|basic)\s+)([^\s]+)"),
     re.compile(r"(?i)(bearer\s+)([A-Za-z0-9._~+/\-]+=*)"),
 ]
 
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/@\s]+)@")
-_SENSITIVE_FLAG_RE = re.compile(
-    r"(?i)^--?(?:password|passwd|pass|passphrase|token|api[-_]?key|secret)$"
-)
+_SENSITIVE_FLAG_RE = re.compile(rf"(?i)^--?{_FLAG_NAMES}$")
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b("
     r"[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL)"
@@ -102,12 +106,23 @@ def redact_args(args: Iterable[str]) -> list[str]:
     redacted: list[str] = []
     hide_next = False
     for arg in args:
+        stripped = arg.strip()
         if hide_next:
-            redacted.append(REDACTED)
             hide_next = False
+            # A flag where the value should be means the value was omitted; do
+            # not swallow the flag and leave its own value exposed.
+            if stripped.startswith("-") and not _NUMERIC_RE.fullmatch(stripped):
+                redacted.append(redact_text(arg))
+                continue
+            redacted.append(REDACTED)
+            continue
+        inline = _INLINE_FLAG_RE.match(stripped)
+        if inline is not None:
+            # Redact the whole inline value, including any spaces in it.
+            redacted.append(f"{inline.group(1)}{REDACTED}")
             continue
         redacted.append(redact_text(arg))
-        if _SENSITIVE_FLAG_RE.fullmatch(arg.strip()):
+        if _SENSITIVE_FLAG_RE.fullmatch(stripped):
             hide_next = True
     return redacted
 

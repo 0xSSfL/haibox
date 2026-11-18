@@ -54,12 +54,25 @@ def test_delta_compares_findings_by_id_and_counts_regressions_by_severity() -> N
     )
     result = delta(baseline, current)
     assert not result.baseline_missing
-    assert result.new == [new_critical, new_high]
+    # "more-severe" went MEDIUM -> CRITICAL: the identity already existed, but a
+    # plain set difference would have called it unchanged and missed the gate.
+    assert result.new == [upgraded, new_critical, new_high]
     assert result.resolved == [_finding("gone")]
-    assert result.unchanged == [upgraded, updated]
-    assert result.regressed_by_severity == {"CRITICAL": 1, "HIGH": 1}
-    assert delta(baseline, current, severities=frozenset({"LOW"})).new == [new_low]
+    assert result.unchanged == [updated]
+    assert result.regressed_by_severity == {"CRITICAL": 2, "HIGH": 1}
+    # Under a LOW gate, "less-severe" crossed from above the gate to inside it,
+    # so it is reported as newly gated too.
+    lower_gate = delta(baseline, current, severities=frozenset({"LOW"}))
+    assert lower_gate.new == [_finding("less-severe", "LOW"), new_low]
     assert delta(current, current).new == []
+
+
+def test_delta_refuses_to_compare_different_images() -> None:
+    baseline = _summary(_finding("a"))
+    current = ScanSummary("haibox/full:0.1.0", TIME, [_finding("a")])
+
+    with pytest.raises(ValueError, match="baseline is for"):
+        delta(baseline, current)
 
 
 @pytest.mark.parametrize(
@@ -114,7 +127,6 @@ def test_trivy_summary_uses_advisory_package_ids_and_retains_highest_severity() 
         _trivy_vuln(Severity="CRITICAL"),
         _trivy_vuln(PkgName="curl", Severity="medium"),
         _trivy_vuln(VulnerabilityID="", Title="unnamed vulnerability"),
-        _trivy_vuln(PkgName=None),
         "invalid",
     )
     summary = summarise_trivy_report(report)
@@ -157,33 +169,81 @@ def test_grype_summary_prefers_related_cve_and_preserves_target() -> None:
                 "vulnerability": {"severity": "Low", "namespace": "test"},
                 "artifact": {"name": "curl"},
             },
-            {"vulnerability": {}, "artifact": []},
             None,
         )
     )
     assert summary.image == IMAGE
     assert summary.scanned_at == TIME
-    known, unknown = summary.findings
+    known, low = summary.findings
     assert known == Finding("CVE-2026-1000:libc", "HIGH", "libc", "1.0", "/lib")
-    assert unknown.id.startswith("sha256:")
-    assert unknown.target == IMAGE
-    assert unknown.version == ""
+    assert low.severity == "LOW"
+    assert low.target == IMAGE
     assert known.id == summarise_trivy_report(_trivy_report(_trivy_vuln())).findings[0].id
 
 
 @pytest.mark.parametrize(
     ("summarise", "report"),
     [
-        (summarise_trivy_report, {"Results": [{"Vulnerabilities": {}, "Secrets": 8}]}),
-        (summarise_trivy_report, {}),
-        (summarise_grype_report, {"matches": [None, {"vulnerability": []}], "source": 5}),
-        (summarise_grype_report, {}),
+        (
+            summarise_trivy_report,
+            {"ArtifactName": IMAGE, "CreatedAt": TIME, "Results": [None, "x", {}]},
+        ),
+        (
+            summarise_grype_report,
+            {
+                "source": {"target": {"userInput": IMAGE}},
+                "descriptor": {"timestamp": TIME},
+                "matches": [None, "x"],
+            },
+        ),
     ],
 )
-def test_summarisers_skip_malformed_entries(summarise, report: dict) -> None:
+def test_summarisers_ignore_structural_junk(summarise, report: dict) -> None:
     summary = summarise(report)
+
     assert summary.findings == []
     assert ScanSummary.from_dict(summary.to_dict()) == summary
+
+
+@pytest.mark.parametrize(
+    ("summarise", "report", "message"),
+    [
+        (
+            summarise_trivy_report,
+            {"ArtifactName": IMAGE,
+             "Results": [{"Vulnerabilities": [{"PkgName": "libc", "Severity": "HIGH"}]}]},
+            "no timestamp",
+        ),
+        (
+            summarise_trivy_report,
+            {"CreatedAt": TIME, "Results": []},
+            "no image name",
+        ),
+        (
+            summarise_trivy_report,
+            {"ArtifactName": IMAGE, "CreatedAt": TIME,
+             "Results": [{"Vulnerabilities": [{"PkgName": "libc", "Severity": ""}]}]},
+            "unknown severity",
+        ),
+        (
+            summarise_trivy_report,
+            {"ArtifactName": IMAGE, "CreatedAt": TIME,
+             "Results": [{"Vulnerabilities": [{"Severity": "HIGH"}]}]},
+            "no package name",
+        ),
+        (
+            summarise_grype_report,
+            {"source": {"target": {"userInput": IMAGE}}, "descriptor": {"timestamp": TIME},
+             "matches": [{"vulnerability": {"severity": ""}, "artifact": {"name": "libc"}}]},
+            "unknown severity",
+        ),
+    ],
+)
+def test_a_malformed_row_is_an_error(summarise, report: dict, message: str) -> None:
+    # Dropping an unreadable row would report "no new findings" for a scan that
+    # did find something.
+    with pytest.raises(ValueError, match=message):
+        summarise(report)
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:

@@ -599,20 +599,37 @@ def test_relay_bridge_command_is_fixed(paths: Paths) -> None:
     assert relay._bridge_command() == ["socat", "-", "TCP:127.0.0.1:14500"]
 
 
-def test_relay_stop_releases_the_socket(tmp_path: Path) -> None:
+def test_relay_stop_releases_the_socket(tmp_path: Path, paths: Paths) -> None:
     private = tmp_path / "runtime"
     private.mkdir(mode=0o700)
     engagement = _engagement()
-    runtime = FakeRuntime()
+    # The relay verifies the container before it binds, so a runtime without one
+    # dies in _listen() and the socket assertion would pass vacuously.
+    runtime = _runtime_with_container(paths, engagement)
     spec = GuiSessionSpec.from_engagement(engagement)
     socket_path = private / "gui-a.sock"
     relay = GuiRelay(runtime, spec, socket_path)
     thread = threading.Thread(target=relay.serve_forever, daemon=True)
     thread.start()
-    for _ in range(40):
+    for _ in range(100):
         if socket_path.exists():
             break
         threading.Event().wait(0.05)
+    assert socket_path.exists(), "the relay never bound its socket"
     relay.request_stop()
     thread.join(timeout=5)
+    assert not thread.is_alive()
     assert not socket_path.exists()
+
+
+def test_relay_refuses_a_container_that_is_not_running(tmp_path: Path, paths: Paths) -> None:
+    private = tmp_path / "runtime"
+    private.mkdir(mode=0o700)
+    engagement = _engagement()
+    runtime = _runtime_with_container(paths, engagement, running=False)
+    relay = GuiRelay(
+        runtime, GuiSessionSpec.from_engagement(engagement), private / "gui-a.sock"
+    )
+
+    with pytest.raises(GuiRelayError, match="not running"):
+        relay.serve_forever()

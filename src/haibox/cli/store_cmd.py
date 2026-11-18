@@ -243,6 +243,21 @@ def evidence_prune(
         return
     if not yes:
         typer.confirm(f"Delete {len(candidates)} evidence file(s)?", abort=True)
+    # Record the intent (ids, hashes, sizes) before anything is unlinked, so a
+    # crash mid-prune still leaves a complete account of what was authorised.
+    obj.audit(
+        "evidence.prune_started",
+        engagement=resolved,
+        data={
+            "older_than_days": older_than,
+            "tags": tag or [],
+            "entries": [
+                {"id": entry.id, "sha256": entry.sha256, "size": entry.size}
+                for entry in candidates
+            ],
+            "bytes": total,
+        },
+    )
     removed = prune_evidence(store, candidates)
     obj.audit(
         "evidence.pruned",

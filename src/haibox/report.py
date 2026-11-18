@@ -68,12 +68,27 @@ def _scope_section(engagement: Engagement, paths: Paths) -> list[str]:
     ports = ", ".join(str(port) for port in scope.allowed_ports)
     lines.append(f"Allowed ports: {ports or 'any'}")
     lines.append("")
+    lines.append("Provenance:")
+    lines.append("")
+    lines.append(f"- Scope hash: `{_cell(engagement.scope_hash) or 'unbound'}`")
+    lines.append(f"- Profile hash: `{_cell(engagement.profile_hash) or 'unhashed'}`")
+    lines.append(f"- Authorised by: {_cell(scope.authorized_by) or 'not recorded'}")
+    lines.append(
+        f"- Authorisation reference: {_cell(scope.authorization_ref) or 'not recorded'}"
+    )
+    lines.append(f"- Not before: {scope.not_before or 'not set'}")
+    lines.append(f"- Expires: {scope.expires or 'not set'}")
+    lines.append("")
     if scope.notes:
         lines.extend(["Scope notes:", "", scope.notes.strip(), ""])
     return lines
 
 
-def _evidence_section(store: EvidenceStore, entries: list[EvidenceEntry]) -> list[str]:
+def _evidence_section(
+    store: EvidenceStore,
+    entries: list[EvidenceEntry],
+    command_ids: set[str],
+) -> list[str]:
     verification = store.verify()
     lines = ["## Evidence", ""]
     if not entries:
@@ -84,12 +99,16 @@ def _evidence_section(store: EvidenceStore, entries: list[EvidenceEntry]) -> lis
     for error in verification.errors:
         lines.append(f"- `{_cell(error)}`")
     lines.append("")
-    lines.append("| ID | Original name | Size | SHA-256 | Tags | Note |")
-    lines.append("|---|---|---|---|---|---|")
+    lines.append("| ID | Original name | Size | SHA-256 | Tags | Command | Note |")
+    lines.append("|---|---|---|---|---|---|---|")
     for entry in entries:
+        command = (
+            f"`{_reference(entry.command_id, command_ids)}`" if entry.command_id else "-"
+        )
         lines.append(
             f"| `{_cell(entry.id)}` | {_cell(entry.original_name)} | {entry.size} "
-            f"| `{entry.sha256}` | {_cell(', '.join(entry.tags))} | {_cell(entry.note)} |"
+            f"| `{entry.sha256}` | {_cell(', '.join(entry.tags))} | {command} "
+            f"| {_cell(entry.note)} |"
         )
     lines.append("")
     return lines
@@ -251,13 +270,14 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
         FindingStore(paths.findings_file(engagement_id).parent).list(),
         key=lambda entry: (_SEVERITY_ORDER[entry.severity], entry.id),
     )
-    lines.extend(_evidence_section(evidence_store, evidence))
+    command_ids = {entry["id"] for entry in commands if isinstance(entry.get("id"), str)}
+    lines.extend(_evidence_section(evidence_store, evidence, command_ids))
     lines.extend(_audit_section(audit))
     lines.extend(
         _findings_section(
             findings,
             {entry.id for entry in evidence},
-            {entry["id"] for entry in commands if isinstance(entry.get("id"), str)},
+            command_ids,
         )
     )
     lines.extend(_timeline_section(evidence, commands, findings, audit.read()))

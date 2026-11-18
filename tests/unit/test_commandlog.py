@@ -10,7 +10,7 @@ import pytest
 from haibox.audit import AuditLog
 from haibox.commandlog import CommandLog
 from haibox.errors import AuditError
-from haibox.utils.redact import REDACTED, redact_args
+from haibox.utils.redact import REDACTED, redact_args, redact_text
 
 
 def _log(tmp_path: Path) -> CommandLog:
@@ -156,3 +156,38 @@ def test_a_flag_and_its_value_are_both_redacted() -> None:
     assert redact_args(["tool", "--token", "abc123"]) == ["tool", "--token", REDACTED]
     assert redact_args(["tool", "--token=abc123"]) == ["tool", f"--token={REDACTED}"]
     assert redact_args(["tool", "-p", "443"]) == ["tool", "-p", "443"]
+
+
+def test_the_same_names_are_redacted_wherever_they_appear() -> None:
+    # The argv parser and the text patterns share one name list, so a long form
+    # and a short form cannot drift apart.
+    assert redact_args(["tool", "--passwd", "hunter2"]) == ["tool", "--passwd", REDACTED]
+    assert redact_args(["tool", "--passphrase", "hunter2"]) == [
+        "tool",
+        "--passphrase",
+        REDACTED,
+    ]
+    text = "curl --passphrase hunter2 --api_key=abc"
+    assert "hunter2" not in redact_text(text)
+    assert "abc" not in redact_text(text).replace(REDACTED, "")
+
+
+def test_an_inline_value_is_redacted_in_full() -> None:
+    # A value with spaces is still one argv element.
+    assert redact_args(["tool", "--password=my secret"]) == [
+        "tool",
+        f"--password={REDACTED}",
+    ]
+
+
+def test_a_missing_value_does_not_swallow_the_next_flag() -> None:
+    assert redact_args(["tool", "--token", "--port", "443"]) == [
+        "tool",
+        "--token",
+        "--port",
+        "443",
+    ]
+
+
+def test_a_numeric_value_is_still_a_value() -> None:
+    assert redact_args(["tool", "--password", "123456"]) == ["tool", "--password", REDACTED]

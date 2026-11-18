@@ -117,12 +117,30 @@ def _engagement_checks(obj: AppContext, engagement: Engagement) -> list[dict[str
         )
     )
 
+    manifest = obj.paths.findings_file(engagement.id)
     try:
-        findings = FindingStore(obj.paths.findings_file(engagement.id).parent).list()
+        added_events = [
+            entry
+            for entry in audit.read()
+            if entry.get("event") == "finding.added" and entry.get("engagement") == engagement.id
+        ]
+        findings = FindingStore(manifest.parent).list()
     except HAIBOXError as exc:
         checks.append(_check("findings", False, str(exc)))
     else:
-        checks.append(_check("findings", True, f"{len(findings)} recorded"))
+        if not manifest.exists() and added_events:
+            # The store is created lazily, so absence is normal until the first
+            # finding.  Absence *after* the audit chain recorded one is a hole.
+            checks.append(
+                _check(
+                    "findings",
+                    False,
+                    f"manifest is missing but the audit chain records "
+                    f"{len(added_events)} finding(s)",
+                )
+            )
+        else:
+            checks.append(_check("findings", True, f"{len(findings)} recorded"))
 
     workspace = obj.paths.workspace_dir(engagement.id)
     checks.append(
@@ -176,6 +194,19 @@ def _environment_checks(obj: AppContext, *, min_free_gb: float) -> list[dict[str
     return checks
 
 
+def _guarded(name: str, check: Any, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    """Run one group of checks; a crash becomes a failed check, not a traceback.
+
+    A preflight that aborts half way tells the operator nothing about the checks
+    it never reached.
+    """
+
+    try:
+        return list(check(*args, **kwargs))
+    except Exception as exc:  # noqa: BLE001 - reported as a failed check
+        return [_check(name, False, f"{type(exc).__name__}: {exc}")]
+
+
 def _image_check(obj: AppContext, engagement: Engagement) -> dict[str, Any]:
     try:
         present = obj.get_runtime().image_exists(engagement.image)
@@ -222,7 +253,7 @@ def preflight(
     """Check that this workstation and engagement are ready to run."""
 
     obj = get_context(ctx)
-    checks = _environment_checks(obj, min_free_gb=min_free_gb)
+    checks = _guarded("workstation checks", _environment_checks, obj, min_free_gb=min_free_gb)
 
     engagement: Engagement | None = None
     try:
@@ -232,7 +263,7 @@ def preflight(
     else:
         checks.append(_check("engagement", True, f"{engagement.id} ({engagement.profile})"))
         checks.append(_image_check(obj, engagement))
-        checks.extend(_engagement_checks(obj, engagement))
+        checks.extend(_guarded("engagement checks", _engagement_checks, obj, engagement))
         if max_workspace_gb is not None:
             report = usage(obj.paths, engagement.id)
             workspace_bytes = next(
@@ -325,11 +356,13 @@ def up(
 
     if not open_shell:
         return
-    code = runtime.exec_interactive(name, ["/bin/bash"])
-    if code == 127:
-        code = runtime.exec_interactive(name, ["/bin/sh"])
-    if code != 0:
-        raise typer.Exit(code=code)
+    # Reuse the audited shell path so `up` produces the same command-log and
+    # audit entries as `haibox shell` does; the runner is already up, so this is
+    # idempotent.
+    from haibox.cli.execution_cmd import shell as shell_command
+    from haibox.models import ActionClass
+
+    shell_command(ctx, action_class=ActionClass.enumerate, transcript=False)
 
 
 def _scope_from_targets(targets: list[str]) -> Scope:

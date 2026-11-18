@@ -15,6 +15,7 @@ entry that carries its hash.  Both are host-only data.
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
 import typer
@@ -27,7 +28,8 @@ from haibox.engagement import EngagementManager
 from haibox.errors import ScopeDeniedError
 from haibox.evidence import EvidenceStore
 from haibox.models import ActionClass, Engagement
-from haibox.scope import ScopePreflight, preflight_argv
+from haibox.runtime.base import ContainerRuntime
+from haibox.scope import ScopePreflight, compute_scope_hash, preflight_argv
 from haibox.transcript import (
     capture as capture_transcript,
 )
@@ -43,6 +45,12 @@ _ACTION_CLASS_HELP = (
     "Declared blast radius of this command. 'exploit' requires an explicit "
     "confirmation and is recorded in the command log."
 )
+
+
+def scope_hash_of(scope: Any) -> str:
+    """Hash a scope document, so a decision can be tied to one exact scope."""
+
+    return compute_scope_hash(scope)
 
 
 def _scope_decision(preflight: ScopePreflight, skipped: bool) -> dict[str, Any]:
@@ -98,16 +106,36 @@ def _record(
     return entry.id
 
 
+def _log_dir(obj: AppContext, engagement: Engagement) -> Path:
+    """Create the workspace log directory before the recorder needs it."""
+
+    log_dir = obj.paths.workspace_dir(engagement.id) / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    log_dir.chmod(0o700)
+    return log_dir
+
+
+def _recorder_available(runtime: ContainerRuntime, container: str) -> bool:
+    """Probe for ``script`` before wrapping a command with it."""
+
+    try:
+        result = runtime.exec_capture(
+            container, ["/bin/sh", "-c", "command -v script >/dev/null 2>&1"]
+        )
+    except Exception:  # noqa: BLE001 - a probe failure means "not recorded"
+        return False
+    return result.exit_code == 0
+
+
 def _capture_transcript(
     obj: AppContext, engagement: Engagement, name: str, command_id: str
 ) -> None:
     """Redact, store, and audit a captured transcript."""
 
-    log_dir = obj.paths.workspace_dir(engagement.id) / "logs"
     try:
-        log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        log_dir = _log_dir(obj, engagement)
     except OSError as exc:
-        ui.warn(f"cannot prepare the log directory {log_dir}: {exc}")
+        ui.warn(f"cannot prepare the log directory: {exc}")
         return
     result = capture_transcript(
         EvidenceStore(obj.paths.evidence_dir(engagement.id)),
@@ -141,7 +169,7 @@ def _confirm_exploit(action_class: ActionClass) -> None:
 
     if action_class is not ActionClass.exploit:
         return
-    if not ui.confirm(
+    if not ui.confirm_strict(
         "Run an EXPLOIT-class command? This is recorded in the audit log.",
         default=False,
     ):
@@ -219,23 +247,44 @@ def shell(
         engagement=engagement.id,
         data={"container": name, "transcript": transcript},
     )
+    capture_name = ""
+    if transcript:
+        try:
+            _log_dir(obj, engagement)
+        except OSError as exc:
+            ui.warn(f"cannot prepare the log directory: {exc}")
+        else:
+            if _recorder_available(runtime, name):
+                capture_name = transcript_name("shell")
+            else:
+                ui.warn("'script' is unavailable in the runner; the session is not recorded")
+    obj.audit(
+        "command.started",
+        engagement=engagement.id,
+        data={
+            "container": name,
+            "command": ["interactive shell"],
+            "action_class": action_class.value,
+        },
+    )
     started = time.monotonic()
-    capture_name = transcript_name("shell") if transcript else ""
     code = 127
     shell_binary = "/bin/bash"
-    if transcript:
-        code = runtime.exec_interactive(
-            name, wrap_interactive(container_path(capture_name))
-        )
-        if code == 127:
-            # ``script`` is not in this image; keep the shell usable and say so.
-            ui.warn("'script' is unavailable in the runner; the session is not recorded")
-            capture_name = ""
-    if code == 127 or not transcript:
-        code = runtime.exec_interactive(name, ["/bin/bash"])
-        if code == 127:
-            shell_binary = "/bin/sh"
-            code = runtime.exec_interactive(name, [shell_binary])
+    try:
+        if capture_name:
+            code = runtime.exec_interactive(
+                name, wrap_interactive(container_path(capture_name))
+            )
+        if not capture_name:
+            code = runtime.exec_interactive(name, ["/bin/bash"])
+            if code == 127:
+                shell_binary = "/bin/sh"
+                code = runtime.exec_interactive(name, [shell_binary])
+    except BaseException:
+        # Do not leave a runner-written file behind when the session is aborted.
+        if capture_name:
+            _capture_transcript(obj, engagement, capture_name, command_id="")
+        raise
     duration_ms = int((time.monotonic() - started) * 1000)
     obj.audit(
         "shell.closed",
@@ -290,11 +339,18 @@ def run(
 ) -> None:
     """Run a one-off command in the engagement container."""
 
+    if check_only and skip_scope_check:
+        raise typer.BadParameter(
+            "--check-only cannot be combined with --skip-scope-check: there "
+            "would be nothing to check"
+        )
     obj = get_context(ctx)
     engagement = EngagementManager(obj.paths).resolve(None)
     decision = _gate(obj, engagement, command, skip_scope_check=skip_scope_check)
 
     if check_only:
+        if decision["skipped"]:
+            ui.warn("the scope check was skipped; nothing was verified")
         obj.audit(
             "command.checked",
             engagement=engagement.id,
@@ -308,17 +364,48 @@ def run(
 
     _confirm_exploit(action_class)
     runtime, name = _ensure_running(obj, engagement)
-    started = time.monotonic()
-    capture_name = transcript_name("run") if transcript else ""
-    result = runtime.exec_capture(
-        name, wrap_argv(command, container_path(capture_name)) if capture_name else command
+    # The gate ran before the confirmation prompt.  Refuse if the scope changed
+    # in between, so a command never runs under a decision that no longer holds.
+    current = EngagementManager(obj.paths).require_active_scope(engagement.id)
+    if scope_hash_of(current) != decision["scope_hash"]:
+        obj.audit(
+            "command.blocked",
+            engagement=engagement.id,
+            data={"command": redact_args(command), "reason": "scope changed before execution"},
+        )
+        raise ScopeDeniedError(
+            "refusing to run: the engagement scope changed after the gate was evaluated"
+        )
+    capture_name = ""
+    if transcript:
+        try:
+            _log_dir(obj, engagement)
+        except OSError as exc:
+            ui.warn(f"cannot prepare the log directory: {exc}")
+        else:
+            if _recorder_available(runtime, name):
+                capture_name = transcript_name("run")
+            else:
+                ui.warn("'script' is unavailable in the runner; the command is not recorded")
+    obj.audit(
+        "command.started",
+        engagement=engagement.id,
+        data={
+            "container": name,
+            "command": redact_args(command),
+            "action_class": action_class.value,
+        },
     )
-    if capture_name and result.exit_code == 127:
-        # ``script`` is missing from the image: run the command unwrapped
-        # rather than reporting a failure that is really a missing recorder.
-        ui.warn("'script' is unavailable in the runner; the command is not recorded")
-        capture_name = ""
-        result = runtime.exec_capture(name, command)
+    started = time.monotonic()
+    try:
+        result = runtime.exec_capture(
+            name,
+            wrap_argv(command, container_path(capture_name)) if capture_name else command,
+        )
+    except BaseException:
+        if capture_name:
+            _capture_transcript(obj, engagement, capture_name, command_id="")
+        raise
     duration_ms = int((time.monotonic() - started) * 1000)
     if result.stdout:
         typer.echo(result.stdout, nl=not result.stdout.endswith("\n"))

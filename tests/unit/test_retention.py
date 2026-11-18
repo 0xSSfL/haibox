@@ -63,6 +63,23 @@ def test_usage_measures_each_area(paths: Paths, engagement) -> None:
     assert report.as_dict()["areas"][0]["name"] == "workspace"
 
 
+def test_usage_does_not_follow_links_out_of_the_workspace(
+    paths: Paths, engagement, tmp_path: Path
+) -> None:
+    host_dir = tmp_path / "host-only"
+    host_dir.mkdir()
+    (host_dir / "big.bin").write_bytes(b"z" * 4096)
+    workspace = paths.workspace_dir("demo")
+    (workspace / "linked").symlink_to(host_dir)
+    (workspace / "real.txt").write_text("r" * 10, encoding="utf-8")
+
+    areas = {area.name: area for area in usage(paths, "demo").areas}
+
+    # Only the real file is counted; the linked host directory is not walked.
+    assert areas["workspace"].files == 1
+    assert areas["workspace"].bytes == 10
+
+
 def test_usage_of_an_empty_engagement_is_zero(paths: Paths, engagement) -> None:
     report = usage(paths, "demo")
     # The audit log exists (creation is audited), everything else is empty.
@@ -83,6 +100,38 @@ def test_stale_evidence_selects_by_age_and_tag(paths: Paths, tmp_path: Path, eng
     assert stale_evidence(store, older_than_days=5, tags=["nonexistent"]) == []
     assert [entry.id for entry in stale_evidence(store, older_than_days=5, tags=["scan"])] == [old]
     assert stale_evidence(store, older_than_days=30) == []
+
+
+def test_stale_evidence_rejects_a_blank_tag(paths: Paths, engagement) -> None:
+    store = EvidenceStore(paths.evidence_dir("demo"))
+
+    # A blank tag would silently widen the selection to every entry.
+    with pytest.raises(Exception, match="must not be empty"):
+        stale_evidence(store, older_than_days=1, tags=[""])
+
+
+def test_prune_records_the_intent_before_deleting(
+    cli_runner: CliRunner, paths: Paths, engagement
+) -> None:
+    store = EvidenceStore(paths.evidence_dir("demo"))
+    source_dir = paths.data_dir / "src"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    evidence_id = _add_evidence(store, source_dir, "scan.log")
+    _age_evidence(store, evidence_id, days=40)
+
+    result = invoke(
+        cli_runner, paths, "evidence", "prune", "--older-than", "30", "--apply", "--yes"
+    )
+
+    assert result.exit_code == 0, result.output
+    events = _events(paths)
+    assert events.index("evidence.prune_started") < events.index("evidence.pruned")
+    started = [
+        entry
+        for entry in AuditLog(paths.engagement_audit_file("demo")).read()
+        if entry["event"] == "evidence.prune_started"
+    ][0]
+    assert started["data"]["entries"][0]["id"] == evidence_id
 
 
 def test_stale_evidence_rejects_a_zero_window(paths: Paths, engagement) -> None:

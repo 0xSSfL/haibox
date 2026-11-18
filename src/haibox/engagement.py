@@ -261,7 +261,14 @@ class EngagementManager:
     def scope(self, engagement_id: str) -> Scope:
         engagement = self.load(engagement_id)
         scope = load_scope(self.paths.scope_file(engagement_id))
-        if engagement.scope_hash and not scope_hash_matches(scope, engagement.scope_hash):
+        if engagement.scope_hash:
+            matches = scope_hash_matches(scope, engagement.scope_hash)
+        else:
+            # Legacy engagement: no frozen hash, but the snapshot still holds the
+            # scope that was created.  Compare against it rather than trusting
+            # whatever the mounted file currently says.
+            matches = compute_scope_hash(scope) == compute_scope_hash(engagement.scope)
+        if not matches:
             raise ScopeError(
                 f"the mounted scope file for {engagement_id} differs from the frozen "
                 "snapshot; run 'haibox scope bind' only after reviewing the difference"
@@ -276,9 +283,17 @@ class EngagementManager:
         """
 
         log = AuditLog(self.paths.engagement_audit_file(engagement_id))
+        verification = log.verify()
+        if not verification.valid:
+            raise ScopeError(
+                f"the audit chain for {engagement_id} is broken "
+                f"({verification.error}); the scope cannot be trusted"
+            )
         recorded: str | None = None
         for entry in log.read():
             if entry.get("event") not in ("engagement.created", "engagement.scope_changed"):
+                continue
+            if entry.get("engagement") != engagement_id:
                 continue
             data = entry.get("data")
             if not isinstance(data, dict):
@@ -300,11 +315,16 @@ class EngagementManager:
         after the engagement window closes.
         """
 
-        self.load(engagement_id)
+        engagement = self.load(engagement_id)
         scope = self.scope(engagement_id)
         window = check_scope_window(scope, now)
         if not window.active:
             raise ScopeError(f"refusing to use engagement {engagement_id}: {window.reason}")
+        if not engagement.scope_hash:
+            raise ScopeError(
+                f"engagement {engagement_id} has no frozen scope hash; "
+                "attest the current scope with 'haibox scope bind'"
+            )
         recorded = self.scope_binding(engagement_id)
         actual = compute_scope_hash(scope)
         if recorded is None:

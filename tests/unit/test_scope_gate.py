@@ -73,6 +73,27 @@ def test_a_bare_address_needs_a_port_when_the_scope_lists_ports() -> None:
     assert "port is required" in result.violations[0]
 
 
+def test_a_hostname_port_pair_fails_closed() -> None:
+    # A hostname can never match an IP/CIDR rule, so it must be checked (and
+    # refused) rather than skipped when the scope lists ports.
+    tokens = target_tokens(["curl", "https://target.example/login", "target.example:443"])
+
+    assert "target.example:443" in tokens
+    preflight = preflight_argv(_scope(), ["curl", "target.example:443"])
+    assert not preflight.allowed
+    assert "not in the allowed scope" in preflight.violations[0]
+
+
+def test_a_hostname_without_a_port_is_still_ambiguous() -> None:
+    # `out.txt` and `target.local` cannot be told apart from file names, so the
+    # gate stays documented as argv-only for bare hostnames.
+    assert target_tokens(["nmap", "target.local"]) == []
+
+
+def test_a_colon_in_a_path_is_not_a_target() -> None:
+    assert target_tokens(["cat", "notes:draft.md"]) == []
+
+
 def test_a_command_without_targets_is_allowed() -> None:
     assert preflight_argv(_scope(), ["ls", "-la", "/workspace"]).allowed
     assert preflight_argv(_scope(), ["bash"]).allowed

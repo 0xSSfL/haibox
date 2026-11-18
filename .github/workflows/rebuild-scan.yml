@@ -26,7 +26,10 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Create the dedicated Docker context
-        run: docker context create haibox --docker "host=unix:///var/run/docker.sock"
+        run: |
+          # Idempotent: a re-run on the same runner must not fail here.
+          docker context inspect haibox >/dev/null 2>&1 ||
+            docker context create haibox --docker "host=unix:///var/run/docker.sock"
 
       - name: Install Trivy
         run: |
@@ -77,7 +80,10 @@ jobs:
             if [[ -f "images/$name/scan-baseline.json" ]]; then
               baseline=(--baseline "images/$name/scan-baseline.json")
             else
-              echo "$name has no baseline; skipping the delta gate for this image."
+              # Say plainly that the gate did nothing for this image: a green
+              # run without a baseline is not evidence of an unchanged image.
+              echo "::warning::$name has no committed baseline; the delta gate is inactive for it."
+              echo "$name: no baseline, gate inactive" >> "$GITHUB_STEP_SUMMARY"
             fi
             if uv run python scripts/scan-delta.py --current "scan-reports/$name.trivy.json" \
               "${baseline[@]}" --json > "scan-reports/$name.delta.json"; then

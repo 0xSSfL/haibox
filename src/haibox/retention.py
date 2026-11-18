@@ -15,6 +15,8 @@ touches a runner, a network, or an image.
 
 from __future__ import annotations
 
+import os
+import stat
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -65,14 +67,22 @@ def _area(name: str, path: Path) -> AreaUsage:
     files = 0
     total = 0
     if path.is_dir():
-        for candidate in path.rglob("*"):
-            if candidate.is_file() and not candidate.is_symlink():
+        # Never follow a link out of the measured directory: a runner-controlled
+        # workspace can contain one, and counting a host file would both
+        # misreport usage and disclose that the link resolves.
+        for root, dirs, names in os.walk(path, followlinks=False):
+            dirs[:] = [entry for entry in dirs if not (Path(root) / entry).is_symlink()]
+            for entry in names:
+                candidate = Path(root) / entry
                 try:
-                    total += candidate.stat().st_size
+                    info = candidate.lstat()
                 except OSError:
                     continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                total += info.st_size
                 files += 1
-    elif path.is_file():
+    elif path.is_file() and not path.is_symlink():
         try:
             total = path.stat().st_size
         except OSError:
@@ -114,7 +124,11 @@ def stale_evidence(
         raise EvidenceError("older_than_days must be at least 1")
     moment = now or utc_now()
     cutoff = moment - timedelta(days=older_than_days)
-    wanted = {tag.strip() for tag in (tags or []) if tag.strip()}
+    supplied = [tag.strip() for tag in (tags or [])]
+    if any(not tag for tag in supplied):
+        # A blank tag would silently widen the selection to everything.
+        raise EvidenceError("--tag must not be empty")
+    wanted = set(supplied)
     stale: list[EvidenceEntry] = []
     for entry in store.list():
         if wanted and not wanted.issubset(set(entry.tags)):

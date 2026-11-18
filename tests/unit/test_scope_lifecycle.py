@@ -170,7 +170,7 @@ def test_tampered_snapshot_is_refused(paths: Paths) -> None:
 def test_unbound_legacy_scope_is_refused_until_it_is_attested(
     paths: Paths, cli_runner: CliRunner
 ) -> None:
-    """An engagement created before binding has no hash in its audit chain."""
+    """An engagement created before binding has no frozen hash."""
 
     manager = _manager(paths)
     engagement = _create(manager)
@@ -181,7 +181,7 @@ def test_unbound_legacy_scope_is_refused_until_it_is_attested(
     )
     paths.engagement_audit_file("demo").unlink()
 
-    with pytest.raises(ScopeError, match="no scope hash in its audit chain"):
+    with pytest.raises(ScopeError, match="no frozen scope hash"):
         manager.require_active_scope("demo")
 
     result = invoke(cli_runner, paths, "scope", "binding", "demo")
@@ -194,6 +194,41 @@ def test_unbound_legacy_scope_is_refused_until_it_is_attested(
     assert manager.require_active_scope("demo").allowed == engagement.scope.allowed
     result = invoke(cli_runner, paths, "scope", "binding", "demo")
     assert result.exit_code == 0, result.output
+
+
+def test_a_broken_audit_chain_blocks_the_scope(paths: Paths) -> None:
+    """A forged scope hash is only as good as the chain that carries it."""
+
+    manager = _manager(paths)
+    _create(manager)
+    audit_path = paths.engagement_audit_file("demo")
+    lines = audit_path.read_text(encoding="utf-8").splitlines()
+    forged = json.loads(lines[-1])
+    forged["data"] = {**forged["data"], "scope_hash": "f" * 64}
+    lines[-1] = json.dumps(forged, sort_keys=True)
+    audit_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(ScopeError, match="audit chain for demo is broken"):
+        manager.scope_binding("demo")
+    with pytest.raises(ScopeError, match="audit chain for demo is broken"):
+        manager.require_active_scope("demo")
+
+
+def test_a_scope_hash_without_an_audit_binding_is_refused(
+    paths: Paths, cli_runner: CliRunner
+) -> None:
+    """The frozen hash alone is not attestation; the audit chain must carry it."""
+
+    manager = _manager(paths)
+    _create(manager)
+    paths.engagement_audit_file("demo").unlink()
+
+    with pytest.raises(ScopeError, match="no scope hash in its audit chain"):
+        manager.require_active_scope("demo")
+
+    result = invoke(cli_runner, paths, "scope", "bind", "demo", "--yes")
+    assert result.exit_code == 0, result.output
+    assert manager.require_active_scope("demo").allowed
 
 
 def test_bind_refuses_a_tampered_scope_file(paths: Paths, cli_runner: CliRunner) -> None:

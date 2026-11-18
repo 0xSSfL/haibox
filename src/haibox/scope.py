@@ -413,6 +413,9 @@ class ScopeDiff:
     added_ports: tuple[int, ...]
     removed_ports: tuple[int, ...]
     notes_changed: bool
+    authorized_by_changed: bool = False
+    authorization_ref_changed: bool = False
+    window_changed: bool = False
 
     @property
     def changed(self) -> bool:
@@ -422,6 +425,9 @@ class ScopeDiff:
             or self.added_ports
             or self.removed_ports
             or self.notes_changed
+            or self.authorized_by_changed
+            or self.authorization_ref_changed
+            or self.window_changed
         )
 
 
@@ -447,10 +453,19 @@ def diff_scopes(current: Scope, proposed: Scope) -> ScopeDiff:
         added_ports=tuple(sorted(proposed_ports - current_ports)),
         removed_ports=tuple(sorted(current_ports - proposed_ports)),
         notes_changed=current.notes.strip() != proposed.notes.strip(),
+        authorized_by_changed=current.authorized_by.strip()
+        != proposed.authorized_by.strip(),
+        authorization_ref_changed=current.authorization_ref.strip()
+        != proposed.authorization_ref.strip(),
+        window_changed=(current.not_before, current.expires)
+        != (proposed.not_before, proposed.expires),
     )
 
 
 _TARGET_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# Conservative host part of a host:port literal: no path or shell characters, so
+# a colon in a file name or template does not become an invented target.
+_HOST_PORT_HOST_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
 @dataclass(frozen=True)
@@ -548,11 +563,10 @@ def _literal_target(token: str) -> str | None:
         pass
     if token.count(":") == 1:
         host, _, port = token.rpartition(":")
-        if port.isdigit() and host:
-            try:
-                ipaddress.ip_address(host)
-            except ValueError:
-                return None
+        if port.isdigit() and host and _HOST_PORT_HOST_RE.fullmatch(host):
+            # A hostname cannot match an IP/CIDR rule, so checking it fails
+            # closed instead of skipping the port check.  Hostnames are also
+            # refused in the scope file (ADR-0012), so this can only deny.
             return token
     return None
 

@@ -246,6 +246,105 @@ class EvidenceStore:
             raise
         return entry
 
+
+    def _commit(
+        self,
+        temp: Path,
+        *,
+        original_name: str,
+        digest: str,
+        note: str,
+        tags: Sequence[str] | None,
+        command_id: str,
+    ) -> EvidenceEntry:
+        """Move a fully written temporary file into the store and record it."""
+
+        stamp = iso_now().replace("-", "").replace(":", "").replace(".", "")
+        stamp = stamp[:15] + "Z"
+        safe_name = _SAFE_NAME_RE.sub("_", original_name)[:80] or "evidence"
+        evidence_id = ""
+        stored_name = ""
+        destination: Path | None = None
+        for _ in range(5):
+            evidence_id = f"ev-{stamp}-{digest[:8]}-{token_hex(3)}"
+            stored_name = f"{evidence_id}-{safe_name}"
+            candidate = self.root / stored_name
+            if not candidate.exists() and not candidate.is_symlink():
+                destination = candidate
+                break
+        if destination is None:
+            temp.unlink(missing_ok=True)
+            raise EvidenceError("could not allocate a unique evidence id")
+
+        try:
+            temp.replace(destination)
+        except OSError as exc:
+            temp.unlink(missing_ok=True)
+            raise EvidenceError(f"cannot store evidence: {exc}") from exc
+
+        entry = EvidenceEntry(
+            id=evidence_id,
+            original_name=original_name,
+            stored_name=stored_name,
+            sha256=digest,
+            size=destination.stat().st_size,
+            added_at=iso_now(),
+            note=note,
+            tags=sorted(set(tags or [])),
+            command_id=command_id.strip(),
+        )
+        payload = self._load()
+        payload["entries"].append(entry.to_dict())
+        try:
+            self._write(payload)
+        except EvidenceError:
+            destination.unlink(missing_ok=True)
+            raise
+        return entry
+
+    def add_bytes(
+        self,
+        data: bytes,
+        *,
+        original_name: str,
+        note: str = "",
+        tags: Sequence[str] | None = None,
+        command_id: str = "",
+    ) -> EvidenceEntry:
+        """Store bytes that were already read by the caller.
+
+        Used when the source is untrusted and must not be reopened: the stored
+        bytes are exactly the ones the caller inspected, so there is no second
+        read of a path the runner can swap.
+        """
+
+        self._ensure_root()
+        temp: Path | None = None
+        try:
+            fd, temp_name = tempfile.mkstemp(
+                prefix=".evidence-", suffix=".tmp", dir=str(self.root)
+            )
+            temp = Path(temp_name)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            temp.chmod(0o400)
+        except OSError as exc:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+            raise EvidenceError(f"cannot store evidence: {exc}") from exc
+        if temp is None:
+            raise EvidenceError("cannot store evidence")
+        return self._commit(
+            temp,
+            original_name=original_name,
+            digest=hashlib.sha256(data).hexdigest(),
+            note=note,
+            tags=tags,
+            command_id=command_id,
+        )
+
     def list(self) -> list[EvidenceEntry]:
         return self._entries()
 
