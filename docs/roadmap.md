@@ -69,8 +69,8 @@ remediation (newer Debian packages and newer pinned Go tool releases).
 
 Trivy reports no CRITICAL finding in any catalog image; Grype's severity
 mapping rates the same Debian OS advisories Critical (28 matches per image),
-which is a difference in severity mapping over one OS population, not new
-exposure. The four groups that carried the Trivy CRITICAL findings were
+which is a difference in severity mapping over the same Debian base, not
+new exposure. The four groups that carried the Trivy CRITICAL findings were
 resolved by rebuilding, not by suppressing the advisories:
 
 - `CVE-2026-118264` in `github.com/labstack/echo/v4` inside `dalfox`
@@ -107,10 +107,12 @@ suppressed.
 
 Two rebuilds cleared the Trivy CRITICAL findings. The 2026-11-13 Go-tool
 rebuild removed the three Go CRITICAL groups that the 2026-11-09 baseline
-carried (`labstack/echo/v4` in `dalfox`, `jackc/pgx/v5` in `katana`), and the
-2026-11-17 package-removal rebuild removed the Debian ones (`liblmdb0` and
-`libxml2`) together with the last language-package findings at HIGH/CRITICAL
-(the `dirsearch` native Rust tree, which could never be built in the image).
+carried (`labstack/echo/v4` in `dalfox`, `jackc/pgx/v5` in `katana`) from
+`web-security`; `osint` and `full` inherited the rebuilt tools when they were
+rebuilt on 2026-11-17. The 2026-11-17 package-removal rebuild removed the
+Debian CRITICAL groups (`liblmdb0` and `libxml2`) together with the last
+language-package findings at HIGH/CRITICAL (the `dirsearch` native Rust tree,
+which could never be built in the image).
 The MEDIUM and UNKNOWN Go findings remain and are tracked in the risk
 register; they do not count towards the gate. The six catalog images now
 report 144, 146, 145, 214, 145, and 217 HIGH findings with 0 Trivy CRITICAL

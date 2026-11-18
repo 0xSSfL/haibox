@@ -78,9 +78,11 @@ reachability analyses are maintained in
 The 2026-11-17 rebuild removed every CRITICAL finding (Trivy, HIGH/CRITICAL)
 from the six catalog images: the CRITICAL Debian packages (`liblmdb0`, `libxml2`) were reachable
 only through `knot-dnsutils` and `samba-common-bin`/`smbclient`, and both
-package chains are gone. The Go-tool rebuild of 2026-11-13 had already removed
-every Go-module finding at HIGH/CRITICAL, and the `dirsearch` native Rust tree
-(the last language-package findings at that severity) is no longer shipped. No finding was suppressed:
+package chains are gone. The Go-tool rebuild of 2026-11-13 had already
+removed every Go-module finding at HIGH/CRITICAL from `web-security`, and
+`osint` and `full` inherited the rebuilt tools when they were rebuilt on
+2026-11-17; the `dirsearch` native Rust tree (the last language-package
+findings at that severity) is no longer shipped. No finding was suppressed:
 the underlying packages were removed or the unbuildable source was dropped.
 The remaining HIGH findings are Debian dependency debt: none of them has a
 fix in the trixie-security snapshot the catalog pins, so the release gate

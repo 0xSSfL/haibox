@@ -430,8 +430,8 @@ and the 2026-11-17 rebuild compare as follows.
 | `network-security` | 146 HIGH, 3 CRITICAL | 146 HIGH, 0 CRITICAL | −5 `liblmdb0`, +2 `ldnsutils`/`libldns3t64` |
 | `web-security` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries (2026-11-13 rebuild), −2 `pyo3`/`quinn-proto` |
 | `ad-security` | 226 HIGH, 4 CRITICAL | 214 HIGH, 0 CRITICAL | −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6` |
-| `osint` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries (2026-11-13 rebuild), −2 `pyo3`/`quinn-proto` |
-| `full` | 306 HIGH, 7 CRITICAL | 217 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries, −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6`, −2 `pyo3`/`quinn-proto`, +2 `ldnsutils`/`libldns3t64` |
+| `osint` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries (inherited from the 2026-11-13 `web-security` rebuild, shipped in its 2026-11-17 rebuild), −2 `pyo3`/`quinn-proto` |
+| `full` | 306 HIGH, 7 CRITICAL | 217 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries (inherited from the 2026-11-13 `web-security` rebuild, shipped in the 2026-11-17 rebuild), −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6`, −2 `pyo3`/`quinn-proto`, +2 `ldnsutils`/`libldns3t64` |
 
 The counts of the older artifacts differ from the numbers recorded in the
 2026-11-09 matrix because the Debian advisory feed grew after that scan; both
@@ -479,10 +479,10 @@ pinned tools.
 
 Trivy reports no CRITICAL finding in any catalog image any more, and Trivy
 reports no language-package finding at HIGH/CRITICAL in any image. Grype's
-severity mapping rates the same Debian OS advisories Critical (28 matches per
+severity mapping rates the same Debian advisory set Critical (28 matches per
 image: the eight `libcurl` advisories across three packages and CVE-2026-19445
 across the four `python3.13` packages), so the difference is the databases'
-severity mapping over one OS population, not new exposure. Every remaining HIGH
+severity mapping over the same Debian base, not new exposure. Every remaining HIGH
 finding is a Debian OS package whose advisory is open in the trixie-security
 snapshot the catalog pins, so every gate status stays open on dependency debt
 alone.
