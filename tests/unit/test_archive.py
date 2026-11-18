@@ -22,6 +22,7 @@ from haibox.archive import (
     import_engagement,
     verify_archive,
 )
+from haibox.engagement import EngagementManager
 from haibox.errors import ArchiveError
 from haibox.evidence import EvidenceStore
 from haibox.paths import Paths
@@ -92,7 +93,11 @@ def test_export_then_import_roundtrip(prepared_paths: Paths, engagement, tmp_pat
         json.loads(line)["event"]
         for line in prepared_paths.engagement_audit_file("restored").read_text().splitlines()
     ]
-    assert events[-1] == "engagement.imported"
+    # Import re-attests the restored scope last, so a renamed restore can start a
+    # runner without a manual `scope bind`.
+    assert "engagement.imported" in events
+    assert events[-1] == "engagement.scope_changed"
+    assert EngagementManager(prepared_paths).require_active_scope("restored")
 
 
 def test_export_excludes_secrets_by_default(

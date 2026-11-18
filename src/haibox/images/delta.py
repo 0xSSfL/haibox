@@ -224,15 +224,20 @@ def _trivy_findings(report: dict[str, Any]) -> Iterator[Finding]:
         for entry in _entries(result.get("Secrets")):
             severity = _text(entry.get("Severity")).upper()
             rule = _text(entry.get("RuleID")) or _text(entry.get("Title"))
-            if target and rule and severity in _SEVERITY_RANK:
-                line = entry.get("StartLine")
-                yield Finding(
-                    _hash_id("secret", target, rule, line if type(line) is int else None),
-                    severity,
-                    rule,
-                    "",
-                    target,
-                )
+            if not target:
+                raise ValueError("secret row has no target file")
+            if not rule:
+                raise ValueError("secret row has no rule id or title")
+            if severity not in _SEVERITY_RANK:
+                raise ValueError(f"secret row has an unknown severity {severity!r}")
+            line = entry.get("StartLine")
+            yield Finding(
+                _hash_id("secret", target, rule, line if type(line) is int else None),
+                severity,
+                rule,
+                "",
+                target,
+            )
 
 
 def summarise_trivy_report(report: dict[str, Any]) -> ScanSummary:

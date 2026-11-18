@@ -14,7 +14,7 @@ from typing import Any
 from haibox.audit import AuditLog
 from haibox.commandlog import CommandLog, CommandLogVerification
 from haibox.engagement import EngagementManager
-from haibox.errors import ReportError
+from haibox.errors import AuditError, ReportError
 from haibox.evidence import EvidenceEntry, EvidenceStore
 from haibox.findings import Finding, FindingStore, Severity
 from haibox.models import Engagement, Scope
@@ -278,13 +278,30 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
     evidence = evidence_store.list()
     audit = AuditLog(paths.engagement_audit_file(engagement_id))
     command_log = CommandLog(paths.commands_file(engagement_id))
-    commands = command_log.read()
-    command_verification = command_log.verify(audit)
+    try:
+        commands = command_log.read()
+        command_verification = command_log.verify(audit)
+    except AuditError as exc:
+        # A report is most useful exactly when a log is unreadable; record the
+        # failure and render the rest instead of raising.
+        commands = []
+        command_verification = CommandLogVerification(
+            valid=False, entries=0, last_hash="", error=str(exc)
+        )
     findings = sorted(
         FindingStore(paths.findings_file(engagement_id).parent).list(),
         key=lambda entry: (_SEVERITY_ORDER[entry.severity], entry.id),
     )
-    command_ids = {entry["id"] for entry in commands if isinstance(entry.get("id"), str)}
+    # Only a verified chain may authorise a reference or a timeline row: rows
+    # from an invalid chain are still shown in the audit section, not as proof.
+    if command_verification.valid:
+        command_ids = {
+            entry["id"] for entry in commands if isinstance(entry.get("id"), str)
+        }
+        timeline_commands = commands
+    else:
+        command_ids = set()
+        timeline_commands = []
     lines.extend(_evidence_section(evidence_store, evidence, command_ids))
     lines.extend(_audit_section(audit, command_verification))
     lines.extend(
@@ -294,7 +311,7 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
             command_ids,
         )
     )
-    lines.extend(_timeline_section(evidence, commands, findings, audit.read()))
+    lines.extend(_timeline_section(evidence, timeline_commands, findings, audit.read()))
     lines.extend(_recommendations_section(findings))
     return "\n".join(lines)
 

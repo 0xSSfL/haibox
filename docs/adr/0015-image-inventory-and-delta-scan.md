@@ -63,9 +63,11 @@ Two properties keep the comparison honest:
   reported as new.
 - **A malformed input is an error, not a clean scan.** A row with no package
   name or an unreadable severity raises instead of being dropped, because a
-  dropped row would make a scan look clean. Structural junk (a `null` where a
-  list belongs) is still ignored. A baseline for a different image is refused
-  rather than compared.
+  dropped row would make a scan look clean; secret rows are held to the same
+  rule (target, rule id, severity). Structural junk (a `null` where a list
+  belongs) is still ignored. A baseline for a different image is refused rather
+  than compared, and `scan-delta.py` reports that as exit 2 so the workflow
+  cannot mistake a configuration error for a new finding.
 
 `scripts/scan-delta.py` is a thin CLI over it: exit 0 when there are no new
 HIGH/CRITICAL findings or no baseline, exit 1 when there are.
@@ -74,7 +76,9 @@ HIGH/CRITICAL findings or no baseline, exit 1 when there are.
 `haibox` Docker context, `image build --reuse-dependencies`, a pinned Trivy
 (with a checksum-verified download), an OS-package coverage assertion that
 calls the application's own rule through `scripts/check-os-coverage.py` (a
-second `jq` expression had already dropped the package-manager check), the
+second `jq` expression had already dropped the package-manager check) with the
+scanner's stderr, because Trivy reports an unsupported OS there and not in the
+report, the
 delta against `images/<name>/scan-baseline.json` when present, and the full
 reports plus deltas uploaded as artifacts on every outcome. An image without a
 baseline emits a `::warning::` and a step-summary line saying the gate is

@@ -90,8 +90,17 @@ def test_a_hostname_without_a_port_is_still_ambiguous() -> None:
     assert target_tokens(["nmap", "target.local"]) == []
 
 
-def test_a_colon_in_a_path_is_not_a_target() -> None:
+def test_a_colon_with_a_non_numeric_suffix_is_not_a_target() -> None:
     assert target_tokens(["cat", "notes:draft.md"]) == []
+    assert target_tokens(["docker", "pull", "haibox/core:latest"]) == []
+
+
+def test_a_file_name_with_a_numeric_suffix_is_denied_rather_than_skipped() -> None:
+    # Token shape cannot tell `report.txt:8080` from a target, so the gate keeps
+    # it and fails closed: a false refusal is recoverable with --skip-scope-check,
+    # a false allow is not.
+    assert target_tokens(["tool", "report.txt:8080"]) == ["report.txt:8080"]
+    assert not preflight_argv(_scope(), ["tool", "report.txt:8080"]).allowed
 
 
 def test_a_credential_value_is_never_treated_as_a_target() -> None:
@@ -99,8 +108,13 @@ def test_a_credential_value_is_never_treated_as_a_target() -> None:
     # decision, and from there into the command log.
     assert target_tokens(["tool", "--password", "10.10.20.5"]) == []
     assert target_tokens(["tool", "--token=10.10.20.5"]) == []
-    # The flag after the missing value is still scanned.
-    assert target_tokens(["tool", "--token", "10.10.20.5:443"]) == []
+
+
+def test_a_missing_credential_value_does_not_hide_the_next_flag() -> None:
+    # `--token` has no value here; `--target`'s value is a real target and must
+    # still be checked, or a missing secret would silently disable the gate.
+    assert target_tokens(["tool", "--token", "--target", "10.10.20.5"]) == ["10.10.20.5"]
+    assert target_tokens(["tool", "--token", "-T", "10.10.20.5:443"]) == ["10.10.20.5:443"]
 
 
 def test_a_command_without_targets_is_allowed() -> None:

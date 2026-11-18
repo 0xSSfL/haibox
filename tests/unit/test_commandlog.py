@@ -132,6 +132,35 @@ def test_a_misdirected_back_link_is_refused(tmp_path: Path) -> None:
     assert "disagree" in (log.verify(audit).error or "")
 
 
+def test_rows_from_before_the_command_log_are_history_not_broken_links(
+    tmp_path: Path,
+) -> None:
+    """`de100da` wrote command.executed with only a container and argv."""
+
+    log = _log(tmp_path)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    entry = _append(log)
+
+    audit.append(
+        "command.executed",
+        engagement="demo",
+        data={"container": "haibox-demo", "command": ["nmap", "10.10.20.5"]},
+    )
+    audit.append(
+        "command.executed",
+        engagement="demo",
+        data={
+            "command_id": entry.id,
+            "command_seq": entry.seq,
+            "command_hash": entry.hash,
+        },
+    )
+
+    verification = log.verify(audit)
+    assert verification.valid, verification.error
+    assert verification.audit_linked
+
+
 def test_audit_back_links_are_required(tmp_path: Path) -> None:
     log = _log(tmp_path)
     audit = AuditLog(tmp_path / "audit.jsonl")
@@ -228,3 +257,26 @@ def test_a_missing_value_does_not_swallow_the_next_flag() -> None:
 
 def test_a_numeric_value_is_still_a_value() -> None:
     assert redact_args(["tool", "--password", "123456"]) == ["tool", "--password", REDACTED]
+
+
+def test_two_sensitive_flags_do_not_expose_the_second_value() -> None:
+    # The first flag has no value; the second must still be recognised.
+    assert redact_args(["tool", "--token", "--password", "hunter2"]) == [
+        "tool",
+        "--token",
+        "--password",
+        REDACTED,
+    ]
+
+
+def test_a_shell_quoted_value_is_redacted_whole() -> None:
+    # A transcript wrapper passes the command as one shell string, so the
+    # text patterns have to treat the quotes as part of the value.
+    for text in (
+        "curl --password 'my secret' https://x",
+        'curl --password="my secret" https://x',
+        "curl --passphrase 'my secret' https://x",
+    ):
+        redacted = redact_text(text)
+        assert "secret" not in redacted
+        assert REDACTED in redacted

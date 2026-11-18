@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from typing import Any
 
 import typer
@@ -46,9 +47,14 @@ def _check(name: str, ok: bool, detail: str, *, blocking: bool = True) -> dict[s
     return {"name": name, "ok": ok, "detail": detail, "blocking": blocking}
 
 
-def _engagement_checks(obj: AppContext, engagement: Engagement) -> list[dict[str, Any]]:
+def _engagement_checks(
+    obj: AppContext,
+    engagement: Engagement,
+    *,
+    into: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     manager = EngagementManager(obj.paths)
-    checks: list[dict[str, Any]] = []
+    checks: list[dict[str, Any]] = into if into is not None else []
 
     try:
         scope = manager.scope(engagement.id)
@@ -153,11 +159,18 @@ def _engagement_checks(obj: AppContext, engagement: Engagement) -> list[dict[str
     return checks
 
 
-def _environment_checks(obj: AppContext, *, min_free_gb: float) -> list[dict[str, Any]]:
-    checks = [
-        _check("data directory", obj.paths.data_dir.is_dir(), str(obj.paths.data_dir)),
-        _check("config directory", obj.paths.config_dir.is_dir(), str(obj.paths.config_dir)),
-    ]
+def _environment_checks(
+    obj: AppContext, *, min_free_gb: float, into: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    checks = into if into is not None else []
+    checks.extend(
+        [
+            _check("data directory", obj.paths.data_dir.is_dir(), str(obj.paths.data_dir)),
+            _check(
+                "config directory", obj.paths.config_dir.is_dir(), str(obj.paths.config_dir)
+            ),
+        ]
+    )
     try:
         profiles = list_profiles(obj.paths)
         checks.append(_check("profiles", bool(profiles), f"{len(profiles)} profile(s)"))
@@ -194,17 +207,29 @@ def _environment_checks(obj: AppContext, *, min_free_gb: float) -> list[dict[str
     return checks
 
 
-def _guarded(name: str, check: Any, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-    """Run one group of checks; a crash becomes a failed check, not a traceback.
+def _guarded(
+    name: str,
+    check: Callable[..., list[dict[str, Any]]],
+    *args: Any,
+    into: list[dict[str, Any]] | None = None,
+    **kwargs: Any,
+) -> list[dict[str, Any]]:
+    """Run one group of checks into ``into``; a crash becomes a failed check.
 
-    A preflight that aborts half way tells the operator nothing about the checks
-    it never reached.
+    The group's checks are collected in the caller's list, so a failure part-way
+    through keeps the results already produced instead of discarding them. A
+    preflight that aborts tells the operator nothing about the checks it never
+    reached.
     """
 
+    target = into if into is not None else []
     try:
-        return list(check(*args, **kwargs))
+        produced = check(*args, into=target, **kwargs)
+        if produced is not target:
+            target.extend(produced)
     except Exception as exc:  # noqa: BLE001 - reported as a failed check
-        return [_check(name, False, f"{type(exc).__name__}: {exc}")]
+        target.append(_check(name, False, f"{type(exc).__name__}: {exc}"))
+    return target
 
 
 def _image_check(obj: AppContext, engagement: Engagement) -> dict[str, Any]:
@@ -253,7 +278,8 @@ def preflight(
     """Check that this workstation and engagement are ready to run."""
 
     obj = get_context(ctx)
-    checks = _guarded("workstation checks", _environment_checks, obj, min_free_gb=min_free_gb)
+    checks: list[dict[str, Any]] = []
+    _guarded("workstation checks", _environment_checks, obj, min_free_gb=min_free_gb, into=checks)
 
     engagement: Engagement | None = None
     try:
@@ -263,7 +289,7 @@ def preflight(
     else:
         checks.append(_check("engagement", True, f"{engagement.id} ({engagement.profile})"))
         checks.append(_image_check(obj, engagement))
-        checks.extend(_guarded("engagement checks", _engagement_checks, obj, engagement))
+        _guarded("engagement checks", _engagement_checks, obj, engagement, into=checks)
         if max_workspace_gb is not None:
             report = usage(obj.paths, engagement.id)
             workspace_bytes = next(

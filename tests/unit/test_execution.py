@@ -6,6 +6,7 @@ command, not Docker itself.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import timedelta
 
 import pytest
@@ -235,3 +236,22 @@ def test_non_exploit_classes_do_not_prompt(
     result = invoke(cli_runner, paths, "run", "--action-class", action_class, "whoami")
 
     assert result.exit_code == 0, result.output
+
+def test_starting_a_stopped_runner_revalidates_it_first(
+    cli_runner: CliRunner, paths: Paths, engagement, cli: FakeRuntime
+) -> None:
+    """`run` resumes a stopped runner, so it is a start path too."""
+
+    invoke(cli_runner, paths, "container", "create", "demo")
+    cli.containers["haibox-demo"] = dataclasses.replace(
+        cli.containers["haibox-demo"], state="exited", status="Exited"
+    )
+    cli.calls.clear()
+
+    result = invoke(cli_runner, paths, "run", "--", "whoami")
+
+    assert result.exit_code == 0, result.output
+    assert cli.called("reverify_container")
+    # Revalidation must happen before the runner is started.
+    names = [call[0] for call in cli.calls]
+    assert names.index("reverify_container") < names.index("start_container")

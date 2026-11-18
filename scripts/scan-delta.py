@@ -44,7 +44,12 @@ def main() -> int:
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
-    result = delta(baseline, current)
+    try:
+        result = delta(baseline, current)
+    except ValueError as exc:
+        # Comparing a baseline for another image is a configuration error, not a
+        # regression: exit 2 so the workflow does not report new findings.
+        parser.error(str(exc))
     if args.json:
         print(json.dumps({"image": current.image, **result.to_dict()}, indent=2))
     elif result.baseline_missing:

@@ -28,11 +28,13 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 import shlex
 import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from secrets import token_hex
 
 from haibox.errors import EvidenceError
 from haibox.evidence import EvidenceEntry, EvidenceStore
@@ -53,8 +55,10 @@ class TranscriptResult:
 
 
 def transcript_name(prefix: str = "session") -> str:
+    """Name a recording uniquely enough that two sessions cannot collide."""
+
     stamp = iso_now().replace("-", "").replace(":", "").replace(".", "")
-    return f"{prefix}-{stamp[:15]}Z.log"
+    return f"{prefix}-{stamp[:15]}Z-{token_hex(2)}.log"
 
 
 def container_path(name: str) -> str:
@@ -204,7 +208,9 @@ def _remove(path: Path) -> bool:
     return True
 
 
-TRANSCRIPT_PREFIXES = ("run-", "shell-", "session-")
+_TRANSCRIPT_NAME_RE = re.compile(
+    r"^(?:run|shell|session)-\d{8}T\d{6,7}Z-[0-9a-f]{4}\.log$"
+)
 
 
 def purge_stale(dir_fd: int, *, older_than_hours: int = 24, now: float | None = None) -> int:
@@ -224,7 +230,9 @@ def purge_stale(dir_fd: int, *, older_than_hours: int = 24, now: float | None = 
     except OSError:
         return 0
     for name in names:
-        if not name.endswith(".log") or not name.startswith(TRANSCRIPT_PREFIXES):
+        # Only names this module generates, so a runner's own file is never a
+        # deletion candidate.
+        if not _TRANSCRIPT_NAME_RE.fullmatch(name):
             continue
         try:
             info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)

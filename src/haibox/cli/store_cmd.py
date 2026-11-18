@@ -14,9 +14,10 @@ from haibox.audit import AuditLog
 from haibox.cli.context import AppContext, get_context
 from haibox.commandlog import CommandLog
 from haibox.engagement import EngagementManager
+from haibox.errors import HAIBOXError
 from haibox.evidence import DEFAULT_SEARCH_BYTES, EvidenceStore
 from haibox.models import Engagement
-from haibox.retention import gib, prune_evidence, stale_evidence
+from haibox.retention import PrunedEntry, gib, prune_evidence, stale_evidence
 from haibox.secrets import SecretStore
 
 evidence_app = typer.Typer(help="Manage host-side evidence.")
@@ -258,9 +259,16 @@ def evidence_prune(
             "bytes": total,
         },
     )
-    removed = prune_evidence(store, candidates)
+    removed: list[PrunedEntry] = []
+    failure: Exception | None = None
+    try:
+        prune_evidence(store, candidates, removed=removed)
+    except (OSError, HAIBOXError) as exc:
+        failure = exc
+    # Record what actually left, even on a partial batch: the intent entry above
+    # lists the whole plan, so the outcome has to distinguish plan from reality.
     obj.audit(
-        "evidence.pruned",
+        "evidence.pruned" if failure is None else "evidence.prune_failed",
         engagement=resolved,
         data={
             "older_than_days": older_than,
@@ -270,9 +278,12 @@ def evidence_prune(
                 for item in removed
             ],
             "bytes": sum(item.size for item in removed),
+            "error": str(failure) if failure is not None else "",
         },
     )
     console.print(f"Removed {len(removed)} evidence file(s)")
+    if failure is not None:
+        raise failure
 
 
 @secret_app.command("set")

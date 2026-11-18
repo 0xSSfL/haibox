@@ -8,13 +8,15 @@ mounted into a container.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_hex
@@ -139,6 +141,31 @@ class EvidenceStore:
             temp.unlink(missing_ok=True)
             raise EvidenceError(f"cannot write evidence manifest: {exc}") from exc
 
+    @contextlib.contextmanager
+    def _locked_manifest(self) -> Iterator[dict[str, Any]]:
+        """Yield the manifest payload while holding an exclusive store lock.
+
+        The manifest is a read-modify-write document; serialising writers keeps
+        two concurrent captures from dropping one of the new entries.
+        """
+
+        self._ensure_root()
+        lock_path = self.root / ".manifest.lock"
+        if lock_path.is_symlink():
+            raise EvidenceError("evidence lock must not be a symbolic link")
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(lock_path, flags, 0o600)
+        except OSError as exc:
+            raise EvidenceError(f"cannot lock the evidence manifest: {exc}") from exc
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield self._load()
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
     def _entries(self) -> list[EvidenceEntry]:
         payload = self._load()
         entries: list[EvidenceEntry] = []
@@ -184,17 +211,34 @@ class EvidenceStore:
         # also cannot be tricked into following a destination symlink.
         temp: Path | None = None
         try:
-            with resolved.open("rb") as handle:
+            # Open the source descriptor first and check *that* inode: the
+            # earlier resolve()/is_file() checks describe a filesystem state
+            # that a workspace writer can change before the copy starts.
+            source_fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                info = os.fstat(source_fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise EvidenceError(
+                        f"evidence source is not a regular file: {source}"
+                    )
                 fd, temp_name = tempfile.mkstemp(
                     prefix=".evidence-", suffix=".tmp", dir=str(self.root)
                 )
                 temp = Path(temp_name)
-                with os.fdopen(fd, "wb") as destination_handle:
+                with os.fdopen(fd, "wb") as destination_handle, os.fdopen(
+                    source_fd, "rb", closefd=False
+                ) as handle:
                     shutil.copyfileobj(handle, destination_handle)
                     destination_handle.flush()
                     os.fsync(destination_handle.fileno())
+            finally:
+                os.close(source_fd)
             temp.chmod(0o400)
             digest = sha256_file(temp)
+        except EvidenceError:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+            raise
         except OSError as exc:
             if temp is not None:
                 temp.unlink(missing_ok=True)
@@ -239,30 +283,32 @@ class EvidenceStore:
             temp.unlink(missing_ok=True)
             raise EvidenceError("could not allocate a unique evidence id")
 
-        try:
-            temp.replace(destination)
-        except OSError as exc:
-            temp.unlink(missing_ok=True)
-            raise EvidenceError(f"cannot store evidence: {exc}") from exc
-
-        entry = EvidenceEntry(
-            id=evidence_id,
-            original_name=original_name,
-            stored_name=stored_name,
-            sha256=digest,
-            size=destination.stat().st_size,
-            added_at=iso_now(),
-            note=note,
-            tags=sorted(set(tags or [])),
-            command_id=command_id.strip(),
-        )
-        payload = self._load()
-        payload["entries"].append(entry.to_dict())
-        try:
-            self._write(payload)
-        except EvidenceError:
-            destination.unlink(missing_ok=True)
-            raise
+        # Load under an exclusive lock and before the move: two captures that
+        # both read the manifest would otherwise overwrite each other's entry,
+        # leaving a stored file unindexed.
+        with self._locked_manifest() as payload:
+            try:
+                temp.replace(destination)
+            except OSError as exc:
+                temp.unlink(missing_ok=True)
+                raise EvidenceError(f"cannot store evidence: {exc}") from exc
+            entry = EvidenceEntry(
+                id=evidence_id,
+                original_name=original_name,
+                stored_name=stored_name,
+                sha256=digest,
+                size=destination.stat().st_size,
+                added_at=iso_now(),
+                note=note,
+                tags=sorted(set(tags or [])),
+                command_id=command_id.strip(),
+            )
+            payload["entries"].append(entry.to_dict())
+            try:
+                self._write(payload)
+            except EvidenceError:
+                destination.unlink(missing_ok=True)
+                raise
         return entry
 
     def add_bytes(

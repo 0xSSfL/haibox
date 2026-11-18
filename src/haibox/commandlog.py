@@ -182,7 +182,11 @@ class CommandLog:
         if not self.path.exists():
             return []
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            # Iterate the file instead of str.splitlines(): the writer emits
+            # literal Unicode, and splitlines() also breaks on U+2028/U+2029,
+            # which would split a valid record in two.
+            with self.path.open(encoding="utf-8", newline="\n") as handle:
+                lines = list(handle)
         except OSError as exc:
             raise AuditError(f"cannot read command log {self.path}: {exc}") from exc
         entries: list[dict[str, Any]] = []
@@ -250,6 +254,10 @@ class CommandLog:
                 )
             command_hash = str(data.get("command_hash", ""))
             command_id = str(data.get("command_id", ""))
+            if not command_hash and not command_id:
+                # Rows written before the command log existed carry only the
+                # container and the argv; they are history, not a broken link.
+                continue
             linked = by_id.get(command_id)
             # The hash alone is not the link: an audit entry could carry a correct
             # hash next to the wrong id, sequence, or engagement, and the report

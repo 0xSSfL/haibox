@@ -11,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from haibox.audit import AuditLog
+from haibox.errors import EvidenceError
 from haibox.evidence import EvidenceStore
 from haibox.paths import Paths
 from haibox.retention import gib, prune_evidence, stale_evidence, usage
@@ -148,6 +149,47 @@ def test_prune_records_the_intent_before_deleting(
         if entry["event"] == "evidence.prune_started"
     ][0]
     assert started["data"]["entries"][0]["id"] == evidence_id
+
+
+def test_a_partial_prune_records_the_deletions_that_happened(
+    cli_runner: CliRunner, paths: Paths, engagement, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = EvidenceStore(paths.evidence_dir("demo"))
+    source_dir = paths.data_dir / "src"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    first = _add_evidence(store, source_dir, "one.log")
+    second = _add_evidence(store, source_dir, "two.log")
+    _age_evidence(store, first, days=40)
+    _age_evidence(store, second, days=40)
+
+    original = EvidenceStore.remove
+    calls = {"n": 0}
+
+    def failing_remove(self: EvidenceStore, evidence_id: str) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise EvidenceError("simulated manifest failure")
+        original(self, evidence_id)
+
+    monkeypatch.setattr(EvidenceStore, "remove", failing_remove)
+
+    result = invoke(
+        cli_runner, paths, "evidence", "prune", "--older-than", "30", "--apply", "--yes"
+    )
+
+    assert result.exit_code != 0
+    events = [
+        entry
+        for entry in AuditLog(paths.engagement_audit_file("demo")).read()
+        if entry["event"].startswith("evidence.prune")
+    ]
+    assert [entry["event"] for entry in events] == [
+        "evidence.prune_started",
+        "evidence.prune_failed",
+    ]
+    # The intent lists both candidates; the outcome names the one that left.
+    assert len(events[0]["data"]["entries"]) == 2
+    assert [item["id"] for item in events[1]["data"]["entries"]] == [first]
 
 
 def test_stale_evidence_rejects_a_zero_window(paths: Paths, engagement) -> None:

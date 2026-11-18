@@ -60,11 +60,11 @@ jobs:
             report="scan-reports/$name.trivy.json"
             trivy image --image-src docker --scanners vuln,secret --list-all-pkgs \
               --timeout 30m --format json --exit-code 0 --output "$report" \
-              "${ignores[@]}" "$ref"
+              "${ignores[@]}" "$ref" 2> "$report.stderr"
             # Reuse the application's own coverage rule instead of a second jq
             # expression: a divergent copy is how the package-manager check went
             # missing here while `image scan` enforced it.
-            if ! uv run python scripts/check-os-coverage.py "$report"; then
+            if ! uv run python scripts/check-os-coverage.py "$report" "$report.stderr"; then
               echo "::error::Trivy report lacks OS package coverage for $name"
               exit 1
             fi

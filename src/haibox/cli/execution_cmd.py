@@ -166,6 +166,11 @@ def _capture_transcript(
     except (OSError, HAIBOXError) as exc:
         ui.warn(f"cannot capture the transcript: {exc}")
         return
+    if result.evidence is not None and not result.removed:
+        ui.warn(
+            "the recorded transcript could not be removed from the workspace; "
+            "it stays there until the next capture sweeps it"
+        )
     if result.error or result.evidence is None:
         obj.audit(
             "transcript.failed",
@@ -306,6 +311,8 @@ def open_shell(
     started = time.monotonic()
     code = 127
     shell_binary = "/bin/bash"
+    captured = False
+    command_id = ""
     try:
         if capture_name:
             code = runtime.exec_interactive(
@@ -316,29 +323,30 @@ def open_shell(
             if code == 127:
                 shell_binary = "/bin/sh"
                 code = runtime.exec_interactive(name, [shell_binary])
-    except BaseException:
-        # Do not leave a runner-written file behind when the session is aborted.
-        if capture_name:
-            _capture_transcript(obj, engagement, capture_name, command_id="")
-        raise
-    duration_ms = int((time.monotonic() - started) * 1000)
-    obj.audit(
-        "shell.closed",
-        engagement=engagement.id,
-        data={"container": name, "exit_code": code},
-    )
-    command_id = _record(
-        obj,
-        engagement,
-        name,
-        [shell_binary],
-        action_class,
-        decision,
-        exit_code=code,
-        duration_ms=duration_ms,
-    )
-    if capture_name:
-        _capture_transcript(obj, engagement, capture_name, command_id)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        obj.audit(
+            "shell.closed",
+            engagement=engagement.id,
+            data={"container": name, "exit_code": code},
+        )
+        command_id = _record(
+            obj,
+            engagement,
+            name,
+            [shell_binary],
+            action_class,
+            decision,
+            exit_code=code,
+            duration_ms=duration_ms,
+        )
+    finally:
+        # Same rule as `run`: an aborted or failed session must not leave the
+        # raw recording in the workspace, and a capture error must not mask the
+        # original exception.
+        if capture_name and not captured:
+            with contextlib.suppress(Exception):
+                _capture_transcript(obj, engagement, capture_name, command_id)
+            captured = True
     if code != 0:
         raise typer.Exit(code=code)
 
@@ -428,32 +436,35 @@ def run(
         },
     )
     started = time.monotonic()
+    captured = False
+    command_id = ""
     try:
         result = runtime.exec_capture(
             name,
             wrap_argv(command, container_path(capture_name)) if capture_name else command,
         )
-    except BaseException:
-        if capture_name:
-            _capture_transcript(obj, engagement, capture_name, command_id="")
-        raise
-    duration_ms = int((time.monotonic() - started) * 1000)
-    if result.stdout:
-        typer.echo(result.stdout, nl=not result.stdout.endswith("\n"))
-    if result.stderr:
-        typer.echo(result.stderr, nl=not result.stderr.endswith("\n"), err=True)
-    command_id = _record(
-        obj,
-        engagement,
-        name,
-        command,
-        action_class,
-        decision,
-        exit_code=result.exit_code,
-        duration_ms=duration_ms,
-    )
-    if capture_name:
-        _capture_transcript(obj, engagement, capture_name, command_id)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        if result.stdout:
+            typer.echo(result.stdout, nl=not result.stdout.endswith("\n"))
+        if result.stderr:
+            typer.echo(result.stderr, nl=not result.stderr.endswith("\n"), err=True)
+        command_id = _record(
+            obj,
+            engagement,
+            name,
+            command,
+            action_class,
+            decision,
+            exit_code=result.exit_code,
+            duration_ms=duration_ms,
+        )
+    finally:
+        # Capture on every exit path (interrupt, audit failure, echo error): the
+        # recorder already wrote a file, and leaving it raw is the leak.
+        if capture_name and not captured:
+            with contextlib.suppress(Exception):
+                _capture_transcript(obj, engagement, capture_name, command_id)
+            captured = True
     if result.exit_code != 0:
         raise typer.Exit(code=result.exit_code)
 

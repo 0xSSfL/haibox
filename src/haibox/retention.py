@@ -155,12 +155,19 @@ class PrunedEntry:
 
 
 def prune_evidence(
-    store: EvidenceStore, entries: list[EvidenceEntry]
+    store: EvidenceStore,
+    entries: list[EvidenceEntry],
+    *,
+    removed: list[PrunedEntry] | None = None,
 ) -> list[PrunedEntry]:
-    """Remove the given evidence entries, returning what was deleted."""
+    """Remove the given evidence entries, returning what was deleted.
 
-    removed: list[PrunedEntry] = []
+    ``removed`` lets the caller see the partial progress when a later removal
+    fails, so the completion entry can still name what actually left.
+    """
+
+    deleted = removed if removed is not None else []
     for entry in entries:
         store.remove(entry.id)
-        removed.append(PrunedEntry(id=entry.id, sha256=entry.sha256, size=entry.size))
-    return removed
+        deleted.append(PrunedEntry(id=entry.id, sha256=entry.sha256, size=entry.size))
+    return deleted

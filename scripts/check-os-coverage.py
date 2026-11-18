@@ -7,6 +7,10 @@ requires. This wrapper exists so the workflow reuses the application's rule
 instead of maintaining a second one.
 
 Exit codes: 0 covered, 1 not covered (reason on stderr), 2 usage or read error.
+
+The scanner's stderr is an optional second argument: Trivy reports an
+unsupported OS there rather than in the report, and that diagnostic is part of
+the coverage rule.
 """
 
 from __future__ import annotations
@@ -19,8 +23,11 @@ from haibox.images.scan import trivy_coverage_problem
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print(f"usage: {Path(argv[0]).name} REPORT.json", file=sys.stderr)
+    if len(argv) not in (2, 3):
+        print(
+            f"usage: {Path(argv[0]).name} REPORT.json [SCANNER_STDERR]",
+            file=sys.stderr,
+        )
         return 2
     try:
         with Path(argv[1]).open(encoding="utf-8") as handle:
@@ -31,7 +38,14 @@ def main(argv: list[str]) -> int:
     if not isinstance(report, dict):
         print(f"{argv[1]} is not a Trivy report object", file=sys.stderr)
         return 2
-    problem = trivy_coverage_problem(report, "")
+    stderr = ""
+    if len(argv) == 3:
+        try:
+            stderr = Path(argv[2]).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            print(f"cannot read {argv[2]}: {exc}", file=sys.stderr)
+            return 2
+    problem = trivy_coverage_problem(report, stderr)
     if problem:
         print(problem, file=sys.stderr)
         return 1

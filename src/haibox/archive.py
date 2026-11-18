@@ -26,6 +26,7 @@ from typing import Any
 import yaml
 
 from haibox.audit import AuditLog
+from haibox.engagement import EngagementManager
 from haibox.errors import ArchiveError, EngagementError
 from haibox.paths import Paths, validate_engagement_id
 from haibox.utils.time import iso_now
@@ -433,10 +434,24 @@ def import_engagement(
             "files": len(manifest.files),
         },
     )
-    AuditLog(paths.engagement_audit_file(engagement_id)).append(
+    engagement_audit = AuditLog(paths.engagement_audit_file(engagement_id))
+    engagement_audit.append(
         "engagement.imported",
         engagement=engagement_id,
         data={"source": str(archive.expanduser()), "files": len(manifest.files)},
+    )
+    # A rename rewrites the engagement id but not the archived audit history, so
+    # the binding would filter every old entry out. Re-attest the restored scope
+    # here: the archive carried it, and the operator asked for this id.
+    imported = EngagementManager(paths).load(engagement_id)
+    engagement_audit.append(
+        "engagement.scope_changed",
+        engagement=engagement_id,
+        data={
+            "scope_hash": imported.scope_hash,
+            "reason": "restored from an archive",
+            "source_id": manifest.engagement_id,
+        },
     )
     return ArchiveReport(
         engagement_id=engagement_id,

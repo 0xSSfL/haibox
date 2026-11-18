@@ -133,7 +133,11 @@ class AuditLog:
         if not self.path.exists():
             return []
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
+            # Iterate the file instead of str.splitlines(): the writer emits
+            # literal Unicode, and splitlines() also breaks on U+2028/U+2029,
+            # which would split a valid record in two.
+            with self.path.open(encoding="utf-8", newline="\n") as handle:
+                lines = list(handle)
         except OSError as exc:
             raise AuditError(f"cannot read audit log {self.path}: {exc}") from exc
         entries: list[dict[str, Any]] = []

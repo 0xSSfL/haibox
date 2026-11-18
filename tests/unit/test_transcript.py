@@ -236,10 +236,17 @@ def test_purge_stale_removes_only_old_transcripts(tmp_path: Path) -> None:
     now = 1_800_000_000.0
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
-    old = log_dir / "run-20261117T010101Z.log"
-    recent = log_dir / "run-20261117T020202Z.log"
+    old = log_dir / "run-20261117T010101Z-abcd.log"
+    recent = log_dir / "run-20261117T020202Z-abcd.log"
     foreign = log_dir / "nuclei-output.log"
-    for path, age in ((old, 3 * 24 * 3600), (recent, 60), (foreign, 3 * 24 * 3600)):
+    # Recognisable prefix but not a generated name: must survive.
+    lookalike = log_dir / "run-notes.log"
+    for path, age in (
+        (old, 3 * 24 * 3600),
+        (recent, 60),
+        (foreign, 3 * 24 * 3600),
+        (lookalike, 3 * 24 * 3600),
+    ):
         path.write_text("x", encoding="utf-8")
         os.utime(path, (now - age, now - age))
 
@@ -254,11 +261,17 @@ def test_purge_stale_removes_only_old_transcripts(tmp_path: Path) -> None:
     assert recent.exists()
     # A file we did not generate is never removed.
     assert foreign.exists()
+    assert lookalike.exists()
 
 
-def test_transcript_names_are_recognisable() -> None:
-    assert transcript_name("run").startswith("run-")
-    assert transcript_name("shell").endswith("Z.log")
+def test_transcript_names_are_recognisable_and_unique() -> None:
+    first = transcript_name("run")
+    second = transcript_name("run")
+
+    assert first.startswith("run-")
+    assert first.endswith(".log")
+    # Two sessions in the same second must not share a recording.
+    assert first != second
 
 
 def test_capture_reports_a_missing_transcript(tmp_path: Path) -> None:

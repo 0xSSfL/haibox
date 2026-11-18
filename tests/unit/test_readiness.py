@@ -40,6 +40,24 @@ def test_preflight_passes_on_a_ready_engagement(
     assert "preflight.checked" in _events(paths)
 
 
+def test_preflight_keeps_the_checks_it_already_ran_when_a_log_is_unreadable(
+    cli_runner: CliRunner, paths: Paths, engagement, cli: FakeRuntime
+) -> None:
+    paths.engagement_audit_file("demo").write_text(
+        '{"seq": 1, "broken\n', encoding="utf-8"
+    )
+
+    result = invoke(cli_runner, paths, "preflight", "--json")
+
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    names = {item["name"] for item in payload["checks"]}
+    # Checks that ran before the failure survive; the failure is a check too.
+    assert {"data directory", "docker daemon", "engagement", "scope entries"} <= names
+    failed = [item for item in payload["checks"] if not item["ok"]]
+    assert any("audit" in item["name"].lower() or "AuditError" in item["detail"] for item in failed)
+
+
 def test_preflight_json_reports_each_check(
     cli_runner: CliRunner, paths: Paths, engagement, cli: FakeRuntime
 ) -> None:

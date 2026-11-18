@@ -141,6 +141,17 @@ def test_evidence_names_the_command_that_produced_it(
     assert entry.id in row
 
 
+def test_an_unreadable_command_log_becomes_a_verdict_not_a_crash(
+    prepared_paths, engagement
+) -> None:
+    prepared_paths.commands_file("demo").write_text('{"seq": 1, "oops\n', encoding="utf-8")
+
+    text = render_markdown(prepared_paths, "demo")
+
+    assert "Command log: **unreadable**" in text
+    assert "corrupt" in text
+
+
 def test_build_writes_a_private_markdown_file(prepared_paths, engagement) -> None:
     result = build_report(prepared_paths, "demo")
 
@@ -274,7 +285,20 @@ def test_timeline_uses_recorded_times_and_preserves_argv(
         evidence_ids=[evidence.id],
         command_id=command.id,
     )
-    audit = AuditLog(prepared_paths.engagement_audit_file("demo")).append(
+    log = AuditLog(prepared_paths.engagement_audit_file("demo"))
+    # Provenance has to be backed by a verified back-link, or the report must not
+    # present the command as evidence.
+    command_audit = log.append(
+        "command.executed",
+        engagement="demo",
+        data={
+            "command_id": command.id,
+            "command_seq": command.seq,
+            "command_hash": command.hash,
+        },
+    )
+    command_audit_seq = command_audit["seq"]
+    audit = log.append(
         "finding.added",
         engagement="demo",
         data={"id": finding.id},
@@ -289,6 +313,7 @@ def test_timeline_uses_recorded_times_and_preserves_argv(
         r'\["cat", "file  name.txt"\] (exit 2) |',
         f"| {evidence_time} | Evidence added | {evidence.id} — capture.txt |",
         f"| {finding_time.isoformat()} | Finding created | {finding.id} — Observation |",
+        f"| {audit_time} | Audit | command.executed (audit #{command_audit_seq}) — {command.id} |",
         f"| {audit_time} | Audit | finding.added (audit #{audit['seq']}) — {finding.id} |",
     ]
     positions = [timeline.index(row) for row in expected]

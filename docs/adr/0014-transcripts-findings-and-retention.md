@@ -54,7 +54,10 @@ removed (its directory entry, not its target) and `transcript.failed` says why.
 - The workspace log directory is created before the recording starts, because
   the runner cannot create it and `script` would otherwise fail.
 - A capture failure is audited (`transcript.failed`) and does not fail the
-  command.
+  command; capture also runs from a `finally`, so an interrupt or a failed audit
+  write cannot leave the raw recording behind.
+- Recordings are named with a random suffix, so two sessions in the same second
+  cannot share a file, and the stale sweep only matches that generated shape.
 - If the host process is killed mid-session the raw file survives in the
   workspace; the next capture purges leftovers older than 24 hours through the
   directory descriptor (only names this module generates, only regular files). Until then the runner and the
@@ -67,6 +70,10 @@ severity, a status, a free-text description and recommendation, a list of
 evidence ids, and at most one command id. The CLI refuses an evidence id or a
 command id that does not resolve at write time; a reference that becomes
 unresolved later is marked in the report instead of crashing it.
+
+Evidence manifest writes take an exclusive store lock and load the manifest
+before the file is moved into place, so two concurrent captures cannot drop one
+of the new entries and a read error cannot leave an unindexed file.
 
 The report now renders:
 
@@ -89,9 +96,10 @@ this project does not configure on the host.
 
 `evidence prune --older-than DAYS` lists candidates by default. With `--apply`
 it requires confirmation, records `evidence.prune_started` with the candidates
-(id, hash, size) **before** unlinking anything, and records `evidence.pruned`
-afterwards, so a crash mid-prune still leaves a complete account of what was
-authorised. A blank `--tag` is refused rather than silently widening the
+(id, hash, size) **before** unlinking anything, and records `evidence.pruned` —
+or `evidence.prune_failed` naming the entries that actually left — afterwards,
+so a crash or a manifest failure mid-batch still distinguishes the plan from
+what happened. A blank `--tag` is refused rather than silently widening the
 selection to every entry, and an unparseable `added_at` is never a reason to
 delete.
 

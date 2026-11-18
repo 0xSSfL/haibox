@@ -46,6 +46,10 @@ def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerR
             engagement=engagement.id,
             data={"name": spec.name, "image": spec.image},
         )
+    if info is not None and not info.running:
+        # A stopped runner keeps the policy from its creation; the scope may
+        # have been re-bound since. Revalidate before it runs again.
+        runtime.reverify_container(spec)
     if info is None or not info.running:
         runtime.start_container(spec.name)
         obj.audit(
@@ -92,8 +96,7 @@ def container_start(
     EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
-    if runtime.inspect_container_optional(spec.name) is not None:
-        runtime.reverify_container(spec)
+    runtime.reverify_container(spec)
     runtime.start_container(spec.name)
     obj.audit("container.started", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Started [bold]{spec.name}[/bold]")
@@ -127,8 +130,7 @@ def container_restart(
     EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
-    if runtime.inspect_container_optional(spec.name) is not None:
-        runtime.reverify_container(spec)
+    runtime.reverify_container(spec)
     runtime.restart_container(spec.name)
     obj.audit("container.restarted", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Restarted [bold]{spec.name}[/bold]")

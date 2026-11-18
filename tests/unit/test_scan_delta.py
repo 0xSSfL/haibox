@@ -284,6 +284,17 @@ def test_coverage_script_reuses_the_application_rule(tmp_path: Path) -> None:
     assert _coverage().returncode == 2
     assert _coverage(str(tmp_path / "missing.json")).returncode == 2
 
+    # Trivy reports an unsupported OS on stderr; the rule needs that input.
+    report.pop("Metadata")
+    uncovered_os = tmp_path / "unsupported.json"
+    uncovered_os.write_text(json.dumps(report), encoding="utf-8")
+    assert _coverage(str(uncovered_os)).returncode == 1
+    stderr_file = tmp_path / "trivy.stderr"
+    stderr_file.write_text("FATAL unsupported os\n", encoding="utf-8")
+    result = _coverage(str(uncovered_os), str(stderr_file))
+    assert result.returncode == 1
+    assert "unsupported" in result.stderr.lower()
+
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True)
@@ -310,3 +321,10 @@ def test_scan_delta_cli_exit_codes_with_and_without_baseline(tmp_path: Path) -> 
 
     baseline.write_text("invalid", encoding="utf-8")
     assert _run(*args).returncode == 2
+
+    # A baseline for another image is a configuration error, not a regression.
+    other = ScanSummary("haibox/full:0.1.0", TIME, []).to_dict()
+    baseline.write_text(json.dumps(other), encoding="utf-8")
+    mismatch = _run(*args)
+    assert mismatch.returncode == 2
+    assert "baseline is for" in mismatch.stderr

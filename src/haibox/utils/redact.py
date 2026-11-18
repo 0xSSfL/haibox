@@ -33,7 +33,12 @@ _FLAG_NAMES = r"(?:password|passwd|pass|passphrase|token|api[-_]?key|secret)"
 INLINE_FLAG_RE = re.compile(rf"(?i)^(--?{_FLAG_NAMES}=).*$")
 _NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
+# A shell-quoted value (`--password 'my secret'`) is still one value: the
+# plain pattern stops at the first space and would leave the rest visible in a
+# wrapped command line or a transcript.
+_QUOTED_VALUE = r"(?:'[^']*'|\"[^\"]*\")"
 _FLAG_PATTERNS = [
+    re.compile(rf"(?i)(--?{_FLAG_NAMES}(?:=|\s+))({_QUOTED_VALUE})"),
     re.compile(rf"(?i)(--?{_FLAG_NAMES}(?:=|\s+))([^\s]+)"),
     re.compile(r"(?i)(authorization:\s*(?:bearer|basic)\s+)([^\s]+)"),
     re.compile(r"(?i)(bearer\s+)([A-Za-z0-9._~+/\-]+=*)"),
@@ -44,7 +49,7 @@ SENSITIVE_FLAG_RE = re.compile(rf"(?i)^--?{_FLAG_NAMES}$")
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b("
     r"[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL)"
-    r"[A-Z0-9_]*=)([^\s]+)"
+    r"[A-Z0-9_]*=)" + "(" + _QUOTED_VALUE + r"|[^\s]+)"
 )
 
 
@@ -73,10 +78,11 @@ def redact_text(value: str) -> str:
     """Redact common credential shapes from a free-form string."""
 
     text = _URL_USERINFO.sub(lambda m: f"{m.group(1)}{REDACTED}@", value)
-    text = _SECRET_ASSIGNMENT.sub(lambda m: f"{m.group(1)}{REDACTED}", text)
+    # Flags first: the env-style assignment pattern would otherwise consume the
+    # opening quote of `--password="a b"` and leave the rest of the value.
     for pattern in _FLAG_PATTERNS:
         text = pattern.sub(lambda m: f"{m.group(1)}{REDACTED}", text)
-    return text
+    return _SECRET_ASSIGNMENT.sub(lambda m: f"{m.group(1)}{REDACTED}", text)
 
 
 def redact(value: Any) -> Any:
@@ -108,14 +114,13 @@ def redact_args(args: Iterable[str]) -> list[str]:
     for arg in args:
         stripped = arg.strip()
         if hide_next:
-            hide_next = False
-            # A flag where the value should be means the value was omitted; do
-            # not swallow the flag and leave its own value exposed.
-            if stripped.startswith("-") and not _NUMERIC_RE.fullmatch(stripped):
-                redacted.append(redact_text(arg))
+            # A flag where the value should be means the value was omitted; keep
+            # the flag and evaluate it below, so its own value is not exposed.
+            if not (stripped.startswith("-") and not _NUMERIC_RE.fullmatch(stripped)):
+                redacted.append(REDACTED)
+                hide_next = False
                 continue
-            redacted.append(REDACTED)
-            continue
+            hide_next = False
         inline = INLINE_FLAG_RE.match(stripped)
         if inline is not None:
             # Redact the whole inline value, including any spaces in it.

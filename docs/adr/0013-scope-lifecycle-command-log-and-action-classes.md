@@ -50,10 +50,13 @@ snapshot has no frozen hash (a pre-binding engagement), when the hash differs
 from the audit chain, when the engagement predates binding, or when the window
 is not open.
 
-Starting or restarting an existing `scoped` runner also re-runs the network and
-nftables verification (`ContainerRuntime.reverify_container`), because the
-policy is established at creation and a scope re-bound while the runner was
-stopped would otherwise be inherited by the next start.
+Every path that can start an existing runner — `container start|restart` and
+the implicit start inside `run`, `shell`, and `up` — re-runs the verification
+(`ContainerRuntime.reverify_container`) first, because the policy is established
+at creation and a scope re-bound while the runner was stopped would otherwise be
+inherited by the next start. The adapter checks the container's managed label,
+engagement, and network attachment before it applies any policy, so a foreign
+container can never cause an nftables write.
 
 The audit chain is verified *before* its recorded hash is used, and only
 entries for that engagement are considered. Reading the last matching hash
@@ -82,6 +85,8 @@ audit hash inside the command entry it describes would be circular.
 must be referenced exactly once, each reference must resolve, and the
 reference's command id, sequence, and engagement must agree with the command
 row it names (a correct hash next to the wrong id would otherwise resolve).
+`command.executed` rows written before the command log existed carry neither a
+hash nor an id; they are history rather than broken links, and are skipped.
 
 `redact_args` gained positional handling so `--password hunter2` redacts the
 separate value token; per-string redaction alone leaked it. The argv parser and
@@ -106,8 +111,12 @@ future broker (M4) is expected to enforce a ceiling with the same primitive.
 containing allowed network and are denied by any intersecting exclusion.
 `host:port` is checked even when the host is a name, because a hostname cannot
 match an IP/CIDR rule and so fails closed; hostnames are refused in the scope
-file anyway (ADR-0012). A bare hostname with no port is ambiguous with a file
-name (`out.txt`), so it is still never auto-checked — that limit is unchanged.
+file anyway (ADR-0012). Token shape cannot resolve every ambiguity: `image:tag`
+is skipped (non-numeric suffix) while `report.txt:8080` is treated as a target
+and denied, and the value of a credential flag is never treated as a target. A
+bare hostname with no port is ambiguous with a file name (`out.txt`), so it is
+still never auto-checked. The gate is documented as fail-closed on shape alone,
+and `--skip-scope-check` is the audited escape hatch for a false refusal.
 
 The value of a credential flag is never treated as a target, so a secret that
 happens to look like an address cannot reach a scope decision or the command
