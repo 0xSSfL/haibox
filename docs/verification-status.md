@@ -52,7 +52,7 @@ as working until the corresponding row has a recorded result.
 | Host-only secret store | Implemented; plaintext at rest |
 | Host-only evidence store with SHA-256 manifests | Implemented; unit tests pass |
 | Scope validation and editing | Implemented (`scope validate/diff/edit`); unit tests cover invalid entries, exclusion shadowing, refusal without a write, and the audit entry |
-| Engagement export and import | Implemented; unit tests cover the round trip, checksum and audit-chain tamper detection, traversal members, symlinks, secrets opt-in, and `--force` |
+| Engagement export and import | Implemented; unit tests cover the round trip, checksum and audit-chain tamper detection, traversal members, symlinks, secrets opt-in, `--force`, and import refusing a snapshot the archived chain never bound (a re-hashed chain with the scope binding stripped) so a consistent snapshot cannot become a runnable engagement on its own |
 | Report scaffold | Implemented; unit tests cover scope drift, a broken audit chain, an empty evidence store, private file mode, and the missing-`pandoc` path |
 | Evidence search and tag filter | Implemented; metadata only, contents are not indexed |
 | Container stats and uptime | Verified 2026-11-17 against the `haibox` context (Engine 29.9.3): one `docker stats` sample plus uptime from `State.StartedAt` returned `state=running`, `uptime_seconds=13`/`24`, memory, and PID counts for a real runner. |
