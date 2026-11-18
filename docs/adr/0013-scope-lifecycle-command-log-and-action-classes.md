@@ -159,7 +159,7 @@ layer (ADR-0012) is the control that does not depend on argv.
 
 ## Verification
 
-Unit tests (`make check`, 797 passed / 6 skipped, 2026-11-17) cover: creation
+Unit tests (`make check`, 824 passed / 6 skipped, 2026-11-17) cover: creation
 stamping and audit recording; hash changes on entry and window edits; expired
 and not-yet-valid windows refused; tampered scope file and tampered snapshot
 refused; a broken audit chain refusing the binding; a frozen hash with no
