@@ -406,9 +406,15 @@ Image definitions declare local dependencies. `haibox image build full`
 builds the declared bases in order and rejects dependency cycles;
 `--reuse-dependencies` skips an exact local tag that is already present. All
 six images build and verify, and each has a recorded Trivy scan, so no variant
-is vulnerability-cleared. Every image is pinned to a Debian snapshot and a base
-digest; the verification and scan results of all six are recorded in
-[`image-validation.md`](image-validation.md),
+is vulnerability-cleared. The base images are pinned to a Debian snapshot and
+a base digest. The variants are not: `ad-security`, `osint`, `full`, and
+`network-security` build `FROM` mutable local tags (`haibox/core:0.1.0` and
+`haibox/web-security:0.1.0`), and `--reuse-dependencies` reuses a tag that
+exists. To reproduce a recorded baseline, check the digest of every
+dependency named in the catalog first — the digests are in
+[`image-catalog.md`](image-catalog.md) — and rebuild rather than reuse when
+one differs. The verification and scan results of all six images are recorded
+in [`image-validation.md`](image-validation.md),
 [`image-catalog.md`](image-catalog.md), and the top-level `README.md`.
 
 ---

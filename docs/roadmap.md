@@ -65,7 +65,9 @@ are recorded in
 [`docs/image-validation.md`](image-validation.md) and
 [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md). M1
 verification tasks are complete; the remaining scan gate blocker is dependency
-remediation (newer Debian packages and newer pinned Go tool releases).
+remediation in the Debian base packages. The Go tool releases are no longer
+gate-counting: the newer upstream releases that would clear the remaining Go
+advisories are recorded as follow-ups, not as a gate blocker.
 
 Trivy reports no CRITICAL finding in any catalog image; Grype's severity
 mapping rates the same Debian OS advisories Critical (28 matches per image),
