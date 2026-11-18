@@ -98,10 +98,16 @@ def _report_diff(diff: ScopeDiff) -> None:
     table = Table(box=box.SIMPLE_HEAD)
     table.add_column("Change")
     table.add_column("Entry")
-    for entry in diff.added:
-        table.add_row("[haibox.ok]added[/haibox.ok]", escape(entry))
-    for entry in diff.removed:
-        table.add_row("[haibox.err]removed[/haibox.err]", escape(entry))
+    # Widening and narrowing are shown separately: an added exclusion or a
+    # removed allow entry narrows the scope and must not read as "added".
+    for entry in diff.added_allowed:
+        table.add_row("[haibox.ok]allowed added[/haibox.ok]", escape(entry))
+    for entry in diff.added_excluded:
+        table.add_row("[haibox.warn]excluded added[/haibox.warn]", escape(entry))
+    for entry in diff.removed_allowed:
+        table.add_row("[haibox.err]allowed removed[/haibox.err]", escape(entry))
+    for entry in diff.removed_excluded:
+        table.add_row("[haibox.ok]excluded removed[/haibox.ok]", escape(entry))
     for port in diff.added_ports:
         table.add_row("[haibox.ok]port added[/haibox.ok]", str(port))
     for port in diff.removed_ports:

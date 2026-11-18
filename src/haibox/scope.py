@@ -414,6 +414,12 @@ class ScopeDiff:
     added_ports: tuple[int, ...]
     removed_ports: tuple[int, ...]
     notes_changed: bool
+    # Split by kind: adding an exclusion narrows the scope while adding an
+    # allowed entry widens it, and the operator has to see which happened.
+    added_allowed: tuple[str, ...] = ()
+    added_excluded: tuple[str, ...] = ()
+    removed_allowed: tuple[str, ...] = ()
+    removed_excluded: tuple[str, ...] = ()
     authorized_by_changed: bool = False
     authorization_ref_changed: bool = False
     window_changed: bool = False
@@ -446,11 +452,17 @@ def diff_scopes(current: Scope, proposed: Scope) -> ScopeDiff:
     proposed_allowed, proposed_excluded = entries(proposed)
     current_ports = set(current.allowed_ports)
     proposed_ports = set(proposed.allowed_ports)
+    added_allowed = tuple(sorted(proposed_allowed - current_allowed))
+    added_excluded = tuple(sorted(proposed_excluded - current_excluded))
+    removed_allowed = tuple(sorted(current_allowed - proposed_allowed))
+    removed_excluded = tuple(sorted(current_excluded - proposed_excluded))
     return ScopeDiff(
-        added=tuple(sorted(proposed_allowed - current_allowed))
-        + tuple(sorted(proposed_excluded - current_excluded)),
-        removed=tuple(sorted(current_allowed - proposed_allowed))
-        + tuple(sorted(current_excluded - proposed_excluded)),
+        added=added_allowed + added_excluded,
+        removed=removed_allowed + removed_excluded,
+        added_allowed=added_allowed,
+        added_excluded=added_excluded,
+        removed_allowed=removed_allowed,
+        removed_excluded=removed_excluded,
         added_ports=tuple(sorted(proposed_ports - current_ports)),
         removed_ports=tuple(sorted(current_ports - proposed_ports)),
         notes_changed=current.notes.strip() != proposed.notes.strip(),

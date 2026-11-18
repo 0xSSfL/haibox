@@ -160,6 +160,24 @@ def test_scope_edit_reports_no_change(prepared_paths: Paths, engagement, cli_run
     assert "no change" in result.output
 
 
+def test_diff_separates_widening_from_narrowing() -> None:
+    current = Scope(allowed=["10.10.20.5"], excluded=[], allowed_ports=[443])
+    proposed = Scope(
+        allowed=["10.10.20.5", "10.10.20.6"], excluded=["10.10.20.9"], allowed_ports=[443]
+    )
+
+    diff = diff_scopes(current, proposed)
+
+    assert diff.added_allowed == ("10.10.20.6",)
+    assert diff.added_excluded == ("10.10.20.9",)
+    # An added exclusion narrows, and a removed exclusion widens; the display
+    # must not call both "added".
+    assert diff.added == ("10.10.20.6", "10.10.20.9")
+    narrowed = diff_scopes(proposed, current)
+    assert narrowed.removed_allowed == ("10.10.20.6",)
+    assert narrowed.removed_excluded == ("10.10.20.9",)
+
+
 def test_scope_diff_exits_one_when_scopes_differ(
     prepared_paths: Paths, engagement, cli_runner
 ) -> None:

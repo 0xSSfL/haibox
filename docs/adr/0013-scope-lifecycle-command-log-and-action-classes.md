@@ -67,6 +67,10 @@ reporting "not bound", because the two need different operator responses.
 Read-only paths (`report`, `export`, `evidence`, `audit`) deliberately do not
 enforce the window: evidence must stay reachable after an engagement closes.
 
+`scope diff`/`scope edit` split additions and removals by kind — an added
+exclusion and an added allowed entry both used to read as "added" — so a change
+that narrows the scope cannot be mistaken for one that widens it.
+
 `haibox scope binding` reports the state and exits 1; `haibox scope bind` is
 the explicit re-attestation path. It still refuses a file that no longer
 matches the snapshot, so a swapped scope must go through `scope edit`, which
