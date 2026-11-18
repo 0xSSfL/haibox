@@ -30,7 +30,10 @@ host path the mount reaches. The host therefore treats it as untrusted input
 rather than as a file to fix up:
 
 0. open the log *directory* no-follow (removing and recreating a planted link
-   entry, never its target), and keep that descriptor for every later step;
+   entry, never its target), and keep that descriptor for every later step of
+   that operation — the pre-recording sweep and the post-recording read each
+   open their own verified descriptor, so a directory swapped in between is
+   refused as empty rather than followed;
 1. read the file relative to that descriptor through a no-follow open, and
    require a regular file;
 2. redact the bytes in memory;
