@@ -291,9 +291,12 @@ symlink, or deletes the manifest.
 **Current mitigations:**
 - evidence is copied out of the workspace into a host-only directory;
 - SHA-256 manifests, files mode 0400, manifest mode 0600;
-- symlink sources and symlinked path components are rejected;
+- a source is opened by walking its path with `openat`/`O_NOFOLLOW` and checked
+  with `fstat`, so a symlinked component anywhere in the path and a planted FIFO
+  cannot redirect or block the host, and the copy is made from that descriptor;
 - verification re-hashes files and detects writable files and symlinks;
-- copying uses a temporary file and `os.replace`, avoiding a TOCTOU window;
+- copying uses a temporary file and `os.replace`, avoiding a TOCTOU window, and
+  a failed commit removes the stored file rather than leaving it unindexed;
 - every executed command is recorded in a hash-chained command log whose
   entries are referenced by hash from the audit chain, so a file can be tied to
   the command that produced it (ADR-0013);
@@ -319,7 +322,10 @@ validation, redaction before storage. The command log is a second chain, and
 exactly once by the audit chain and each reference to resolve, so editing one
 side breaks a link the other detects. The scope binding verifies the chain
 before using a recorded hash, so an appended entry cannot relocate the
-authority the permission to run rests on.
+authority the permission to run rests on. Importing an archive re-attests the
+restored scope only when the archived chain itself recorded that scope hash for
+that engagement, so a snapshot and its scope file edited together cannot become
+a runnable engagement just because they are internally consistent.
 
 **Residual risk:** a host user can rewrite the entire chain. The log is not
 signed and is not shipped off-host. The future vault identity and remote

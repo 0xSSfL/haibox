@@ -55,8 +55,15 @@ the implicit start inside `run`, `shell`, and `up` — re-runs the verification
 (`ContainerRuntime.reverify_container`) first, because the policy is established
 at creation and a scope re-bound while the runner was stopped would otherwise be
 inherited by the next start. The adapter checks the container's managed label,
-engagement, and network attachment before it applies any policy, so a foreign
-container can never cause an nftables write.
+engagement, and *exact* network configuration before it applies any policy, so a
+foreign container — or one attached to an extra network — can never cause an
+nftables write, and it returns the container ID it inspected. `start`/`restart`
+act on that ID rather than re-resolving the mutable name, so a name re-pointed
+between the check and the start cannot separate what was verified from what
+runs. The revalidation also takes the hash of the scope the CLI validated and
+refuses if the file on disk no longer hashes to it: the adapter otherwise
+reloads the scope itself, which would let a concurrent edit apply a policy for a
+scope the engagement never attested.
 
 The audit chain is verified *before* its recorded hash is used, and only
 entries for that engagement are considered. Reading the last matching hash
@@ -159,7 +166,7 @@ layer (ADR-0012) is the control that does not depend on argv.
 
 ## Verification
 
-Unit tests (`make check`, 824 passed / 6 skipped, 2026-11-17) cover: creation
+Unit tests (`make check`, 840 passed / 6 skipped, 2026-11-17) cover: creation
 stamping and audit recording; hash changes on entry and window edits; expired
 and not-yet-valid windows refused; tampered scope file and tampered snapshot
 refused; a broken audit chain refusing the binding; a frozen hash with no
@@ -167,7 +174,9 @@ audit binding refused; unbound legacy engagement refused then bound; bind
 refusing a drifted file and being idempotent; `validate_scope` preserving
 lifecycle fields; the command-log chain, tamper detection, duplicate and
 missing audit references; argv/CIDR gate cases including IPv6, exclusions, and
-a hostname `host:port` that fails closed; exploit confirmation that `--yes`
+a hostname `host:port` that fails closed; revalidation refusing an extra network
+attachment, a changed scope file, and returning the inspected ID; exploit
+confirmation that `--yes`
 cannot satisfy; `--check-only`; `--skip-scope-check`; the refusal of
 `--check-only --skip-scope-check`; starting an existing scoped runner re-checking
 its policy; and `gui start`/`attach` requiring a bound scope; `audit verify` covering the command log.

@@ -56,8 +56,13 @@ removed (its directory entry, not its target) and `transcript.failed` says why.
 - A capture failure is audited (`transcript.failed`) and does not fail the
   command; capture also runs from a `finally`, so an interrupt or a failed audit
   write cannot leave the raw recording behind.
-- Recordings are named with a random suffix, so two sessions in the same second
-  cannot share a file, and the stale sweep only matches that generated shape.
+- Recordings are named with a random suffix *and reserved with `O_EXCL`* before
+  the recorder starts, so two sessions in the same second cannot share a file
+  and a runner that plants a link at the predictable name is detected as a
+  collision (the retry picks a name it has not seen) instead of being followed.
+  The stale sweep matches both that shape and the pre-reservation shape, so an
+  interrupted session from an older build is still collected. A reserved name
+  the recorder never wrote is not stored as an empty transcript.
 - If the host process is killed mid-session the raw file survives in the
   workspace; the next capture purges leftovers older than 24 hours through the
   directory descriptor (only names this module generates, only regular files). Until then the runner and the
