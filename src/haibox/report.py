@@ -1,31 +1,30 @@
-"""Engagement report scaffolding.
-
-The report is a Markdown document built from the frozen engagement snapshot,
-the evidence manifest, and the audit chain.  It is host-side data: it is written
-under ``reports/`` and never mounted into a runner.
-
-Only recorded facts are emitted.  Findings, timeline, and recommendations are
-explicit empty sections, so a reader can always tell an unimplemented section
-from a missing one.
-"""
+"""Render host-side engagement reports from recorded data."""
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from haibox.audit import AuditLog
+from haibox.commandlog import CommandLog
 from haibox.engagement import EngagementManager
 from haibox.errors import ReportError
-from haibox.evidence import EvidenceStore
+from haibox.evidence import EvidenceEntry, EvidenceStore
+from haibox.findings import Finding, FindingStore, Severity
 from haibox.models import Engagement, Scope
 from haibox.paths import Paths
 from haibox.scope import scope_to_json
-from haibox.utils.time import iso_now
+from haibox.utils.time import iso_now, parse_timestamp
 
 FORMATS = ("md", "pdf")
+TIMELINE_LIMIT = 200
+_SEVERITY_ORDER = {severity: rank for rank, severity in enumerate(reversed(Severity))}
 
 
 @dataclass(frozen=True)
@@ -74,13 +73,12 @@ def _scope_section(engagement: Engagement, paths: Paths) -> list[str]:
     return lines
 
 
-def _evidence_section(paths: Paths, engagement_id: str) -> tuple[list[str], int]:
-    store = EvidenceStore(paths.evidence_dir(engagement_id))
+def _evidence_section(store: EvidenceStore, entries: list[EvidenceEntry]) -> list[str]:
     verification = store.verify()
     lines = ["## Evidence", ""]
-    if not verification.entries:
+    if not entries:
         lines.extend(["_No evidence recorded._", ""])
-        return lines, 0
+        return lines
     lines.append(f"Manifest verification: **{'valid' if verification.valid else 'FAILED'}**")
     lines.append("")
     for error in verification.errors:
@@ -88,21 +86,19 @@ def _evidence_section(paths: Paths, engagement_id: str) -> tuple[list[str], int]
     lines.append("")
     lines.append("| ID | Original name | Size | SHA-256 | Tags | Note |")
     lines.append("|---|---|---|---|---|---|")
-    for entry in store.list():
+    for entry in entries:
         lines.append(
             f"| `{_cell(entry.id)}` | {_cell(entry.original_name)} | {entry.size} "
             f"| `{entry.sha256}` | {_cell(', '.join(entry.tags))} | {_cell(entry.note)} |"
         )
     lines.append("")
-    return lines, verification.entries
+    return lines
 
 
-def _audit_section(paths: Paths, engagement_id: str) -> list[str]:
-    log = AuditLog(paths.engagement_audit_file(engagement_id))
-    entries = log.read()
-    if not entries:
-        return ["## Audit", "", "_No audit entries._", ""]
+def _audit_section(log: AuditLog) -> list[str]:
     verification = log.verify()
+    if not verification.entries and verification.valid:
+        return ["## Audit", "", "_No audit entries._", ""]
     lines = [
         "## Audit",
         "",
@@ -118,12 +114,115 @@ def _audit_section(paths: Paths, engagement_id: str) -> list[str]:
     return lines
 
 
+def _literal(value: str) -> str:
+    """Keep recorded text on one Markdown line without interpreting markup."""
+
+    return re.sub(r"([\\\x60*_\[\]<>|&~])", r"\\\1", " ".join(value.splitlines()))
+
+
+def _reference(value: str, known_ids: set[str]) -> str:
+    text = _literal(value)
+    return text if value in known_ids else f"{text} (unresolved)"
+
+
+def _findings_section(
+    findings: list[Finding], evidence_ids: set[str], command_ids: set[str]
+) -> list[str]:
+    lines = ["## Findings", ""]
+    if not findings:
+        return lines + ["_No findings recorded._", ""]
+
+    lines.extend(
+        ["| ID | Title | Severity | Status | Evidence | Command |", "|---|---|---|---|---|---|"]
+    )
+    for entry in findings:
+        evidence = ", ".join(_reference(value, evidence_ids) for value in entry.evidence_ids)
+        command = _reference(entry.command_id, command_ids) if entry.command_id else "-"
+        lines.append(
+            f"| {entry.id} | {_literal(entry.title)} | {entry.severity} "
+            f"| {_literal(entry.status)} | {evidence or '-'} | {command} |"
+        )
+    lines.append("")
+    for entry in findings:
+        if entry.description.strip():
+            lines.extend([f"- {entry.id} — {_literal(entry.description)}", ""])
+    return lines
+
+
+def _recommendations_section(findings: list[Finding]) -> list[str]:
+    items = [
+        f"- {entry.id} — {_literal(entry.recommendation)}"
+        for entry in findings
+        if entry.recommendation.strip()
+    ]
+    return ["## Recommendations", "", *(items or ["_No recommendations recorded._"]), ""]
+
+
+def _command_detail(entry: dict[str, Any]) -> str:
+    argv = entry.get("argv")
+    command = json.dumps(argv) if isinstance(argv, list) else "argv unavailable"
+    exit_code = entry.get("exit_code")
+    exit_text = str(exit_code) if exit_code is not None else "unknown"
+    return f"{entry.get('id', '')} — {command} (exit {exit_text})"
+
+
+def _audit_detail(entry: dict[str, Any]) -> str:
+    detail = f"{entry.get('event', '')} (audit #{entry.get('seq', '?')})"
+    data = entry.get("data")
+    if isinstance(data, dict):
+        record_id = data.get("id") or data.get("command_id")
+        if isinstance(record_id, str):
+            detail += f" — {record_id}"
+    return detail
+
+
+def _timeline_section(
+    evidence: list[EvidenceEntry],
+    commands: list[dict[str, Any]],
+    findings: list[Finding],
+    audit: list[dict[str, Any]],
+) -> list[str]:
+    events: list[tuple[object, str, str]] = [
+        (entry.added_at, "Evidence added", f"{entry.id} — {entry.original_name}")
+        for entry in evidence
+    ]
+    events.extend(
+        (entry.get("timestamp"), "Command", _command_detail(entry)) for entry in commands
+    )
+    events.extend(
+        (entry.created_at.isoformat(), "Finding created", f"{entry.id} — {entry.title}")
+        for entry in findings
+    )
+    events.extend((entry.get("timestamp"), "Audit", _audit_detail(entry)) for entry in audit)
+    rows: list[tuple[datetime, str, str, str]] = []
+    for timestamp, source, detail in events:
+        if isinstance(timestamp, str):
+            try:
+                when = parse_timestamp(timestamp)
+            except ValueError:
+                continue
+            rows.append((when, timestamp, source, detail))
+    rows.sort(key=lambda row: row[0])
+
+    lines = [
+        "## Timeline", "", f"Up to {TIMELINE_LIMIT} most recent events, in chronological order.", ""
+    ]
+    if skipped := len(events) - len(rows):
+        lines.extend([f"Events with missing or invalid timestamps: {skipped}.", ""])
+    if not rows:
+        return lines + ["_No activity recorded._", ""]
+
+    lines.extend(["| Timestamp | Source | Event |", "|---|---|---|"])
+    for _, timestamp, source, detail in rows[-TIMELINE_LIMIT:]:
+        lines.append(f"| {timestamp} | {source} | {_literal(detail)} |")
+    return lines + [""]
+
+
 def render_markdown(paths: Paths, engagement_id: str) -> str:
-    """Render the report scaffold for one engagement."""
+    """Render a deterministic report for one engagement."""
 
     engagement = EngagementManager(paths).load(engagement_id)
     runtime = engagement.runtime
-    generated = iso_now()
 
     lines = [
         f"# {engagement.name}",
@@ -138,38 +237,31 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
         f"| Network | `{_cell(runtime.network_mode)}` |",
         f"| Resources | {runtime.cpus} cpu, {_cell(runtime.memory)}, {runtime.pids_limit} pids |",
         f"| Created | {_cell(engagement.created_at.isoformat())} |",
-        f"| Generated | {generated} |",
         "",
     ]
     if engagement.notes:
         lines.extend(["## Notes", "", engagement.notes.strip(), ""])
     lines.extend(_scope_section(engagement, paths))
 
-    evidence_lines, evidence_count = _evidence_section(paths, engagement_id)
-    lines.extend(evidence_lines)
-    lines.extend(_audit_section(paths, engagement_id))
-
-    unverified = (
-        "| `TODO` | Placeholder: not derived from evidence yet. |" if evidence_count else ""
+    evidence_store = EvidenceStore(paths.evidence_dir(engagement_id))
+    evidence = evidence_store.list()
+    audit = AuditLog(paths.engagement_audit_file(engagement_id))
+    commands = CommandLog(paths.commands_file(engagement_id)).read()
+    findings = sorted(
+        FindingStore(paths.findings_file(engagement_id).parent).list(),
+        key=lambda entry: (_SEVERITY_ORDER[entry.severity], entry.id),
     )
+    lines.extend(_evidence_section(evidence_store, evidence))
+    lines.extend(_audit_section(audit))
     lines.extend(
-        [
-            "## Findings",
-            "",
-            "| ID | Title | Severity | Evidence |",
-            "|---|---|---|---|",
-            unverified,
-            "",
-            "## Timeline",
-            "",
-            "_Not recorded yet._",
-            "",
-            "## Recommendations",
-            "",
-            "_Not written yet._",
-            "",
-        ]
+        _findings_section(
+            findings,
+            {entry.id for entry in evidence},
+            {entry["id"] for entry in commands if isinstance(entry.get("id"), str)},
+        )
     )
+    lines.extend(_timeline_section(evidence, commands, findings, audit.read()))
+    lines.extend(_recommendations_section(findings))
     return "\n".join(lines)
 
 

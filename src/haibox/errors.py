@@ -56,6 +56,10 @@ class EvidenceError(HAIBOXError):
     """Evidence store error."""
 
 
+class FindingsError(HAIBOXError):
+    """Finding storage or reference error."""
+
+
 class ArchiveError(HAIBOXError):
     """Engagement archive export, verification, or import error."""
 
