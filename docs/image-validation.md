@@ -304,9 +304,9 @@ the Go standard library `go1.26.10` (fixed in `go1.26.11`). They are analysed
 in [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
 
 `osint` and `full` are built `FROM haibox/web-security:0.1.0`, so they inherit
-the rebuilt tools on their next build. Their recorded scan baselines predate
-this rebuild and stay stale for the Go modules until then; they were rebuilt
-with it on 2026-11-17.
+the rebuilt tools. At the time of this section their recorded scan baselines
+predated the rebuild and were stale for the Go modules; they were rebuilt with
+it on 2026-11-17 and the matrix above is current.
 
 ### 2026-11-08 rebuild (Debian 13 trixie, snapshot 20261108)
 
