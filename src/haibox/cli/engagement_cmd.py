@@ -21,6 +21,7 @@ from haibox.engagement import EngagementManager
 from haibox.errors import EngagementError, ValidationError
 from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
+from haibox.retention import gib, usage
 from haibox.utils.time import parse_timestamp
 
 engagement_app = typer.Typer(help="Create and manage engagements.")
@@ -169,6 +170,81 @@ def engagement_init(
     console.print(f"  scope:     {obj.paths.scope_file(engagement.id)}")
     console.print(f"  container: {engagement.runtime.container_name}")
     console.print(f"  scope hash: {engagement.scope_hash}")
+
+
+@engagement_app.command("usage")
+def engagement_usage(
+    ctx: typer.Context,
+    engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
+    max_workspace_gb: float | None = typer.Option(
+        None,
+        "--max-workspace-gb",
+        help=(
+            "Exit 1 when the workspace exceeds this size. Measurement only: "
+            "HAIBOX does not enforce a disk quota."
+        ),
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON."),
+) -> None:
+    """Measure the host-side footprint of an engagement."""
+
+    obj = get_context(ctx)
+    manager = EngagementManager(obj.paths)
+    resolved = manager.resolve(engagement_id).id
+    report = usage(obj.paths, resolved)
+    workspace_bytes = next(
+        (area.bytes for area in report.areas if area.name == "workspace"), 0
+    )
+    over = max_workspace_gb is not None and gib(workspace_bytes) > max_workspace_gb
+    obj.audit(
+        "engagement.usage_checked",
+        engagement=resolved,
+        data={
+            "files": report.files,
+            "bytes": report.bytes,
+            "workspace_bytes": workspace_bytes,
+            "max_workspace_gb": max_workspace_gb,
+            "over_limit": over,
+        },
+    )
+    if json_output or obj.json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    **report.as_dict(),
+                    "workspace_gib": round(gib(workspace_bytes), 3),
+                    "max_workspace_gb": max_workspace_gb,
+                    "over_limit": over,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        table = Table(title=f"Usage for {resolved}")
+        table.add_column("Area")
+        table.add_column("Files", justify="right")
+        table.add_column("Bytes", justify="right")
+        table.add_column("GiB", justify="right")
+        for area in report.areas:
+            table.add_row(
+                escape(area.name),
+                str(area.files),
+                str(area.bytes),
+                f"{gib(area.bytes):.3f}",
+            )
+        table.add_row(
+            "total", str(report.files), str(report.bytes), f"{gib(report.bytes):.3f}"
+        )
+        console.print(table)
+        console.print(
+            "[haibox.muted]measurement only: HAIBOX does not enforce a disk quota[/haibox.muted]"
+        )
+    if over:
+        console.print(
+            f"[haibox.warn]workspace is over the {max_workspace_gb} GiB limit[/haibox.warn]"
+        )
+        raise typer.Exit(code=1)
 
 
 @engagement_app.command("list")

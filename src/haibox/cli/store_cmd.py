@@ -16,6 +16,7 @@ from haibox.commandlog import CommandLog
 from haibox.engagement import EngagementManager
 from haibox.evidence import DEFAULT_SEARCH_BYTES, EvidenceStore
 from haibox.models import Engagement
+from haibox.retention import gib, prune_evidence, stale_evidence
 from haibox.secrets import SecretStore
 
 evidence_app = typer.Typer(help="Manage host-side evidence.")
@@ -190,6 +191,73 @@ def evidence_remove(
         data={"id": evidence_id},
     )
     console.print(f"Removed evidence [bold]{evidence_id}[/bold]")
+
+
+@evidence_app.command("prune")
+def evidence_prune(
+    ctx: typer.Context,
+    older_than: int = typer.Option(
+        ..., "--older-than", min=1, help="Only evidence older than this many days."
+    ),
+    tag: list[str] | None = typer.Option(None, "--tag", help="Only entries with this tag."),
+    apply: bool = typer.Option(
+        False, "--apply", help="Delete the candidates; without it this is a dry run."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+    engagement_id: str | None = typer.Option(
+        None, "--engagement", help="Engagement identifier."
+    ),
+) -> None:
+    """Remove old evidence, or list what would be removed.
+
+    The default is a dry run. A deletion is recorded in the audit chain with
+    the evidence id, hash, and size, so the chain keeps a trace of what left.
+    """
+
+    obj = get_context(ctx)
+    resolved = _engagement_id(obj, engagement_id)
+    store = EvidenceStore(obj.paths.evidence_dir(resolved))
+    candidates = stale_evidence(store, older_than_days=older_than, tags=tag)
+    if not candidates:
+        console.print(f"No evidence older than {older_than} day(s).")
+        return
+    total = sum(entry.size for entry in candidates)
+    for entry in candidates:
+        console.print(
+            f"{escape(entry.id)}  {entry.added_at}  {entry.size} bytes  "
+            f"{escape(entry.original_name)}"
+        )
+    console.print(f"{len(candidates)} file(s), {total} bytes, {gib(total):.2f} GiB")
+    if not apply:
+        obj.audit(
+            "evidence.prune_previewed",
+            engagement=resolved,
+            data={
+                "older_than_days": older_than,
+                "tags": tag or [],
+                "candidates": [entry.id for entry in candidates],
+                "bytes": total,
+            },
+        )
+        console.print("[haibox.muted]dry run: pass --apply to delete[/haibox.muted]")
+        return
+    if not yes:
+        typer.confirm(f"Delete {len(candidates)} evidence file(s)?", abort=True)
+    removed = prune_evidence(store, candidates)
+    obj.audit(
+        "evidence.pruned",
+        engagement=resolved,
+        data={
+            "older_than_days": older_than,
+            "tags": tag or [],
+            "entries": [
+                {"id": item.id, "sha256": item.sha256, "size": item.size}
+                for item in removed
+            ],
+            "bytes": sum(item.size for item in removed),
+        },
+    )
+    console.print(f"Removed {len(removed)} evidence file(s)")
 
 
 @secret_app.command("set")

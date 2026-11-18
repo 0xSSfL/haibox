@@ -25,8 +25,18 @@ from haibox.cli.context import AppContext, get_context
 from haibox.commandlog import CommandLog
 from haibox.engagement import EngagementManager
 from haibox.errors import ScopeDeniedError
+from haibox.evidence import EvidenceStore
 from haibox.models import ActionClass, Engagement
 from haibox.scope import ScopePreflight, preflight_argv
+from haibox.transcript import (
+    capture as capture_transcript,
+)
+from haibox.transcript import (
+    container_path,
+    transcript_name,
+    wrap_argv,
+    wrap_interactive,
+)
 from haibox.utils.redact import redact_args
 
 _ACTION_CLASS_HELP = (
@@ -60,7 +70,7 @@ def _record(
     scope_decision: dict[str, Any],
     exit_code: int | None,
     duration_ms: int | None,
-) -> None:
+) -> str:
     entry = CommandLog(obj.paths.commands_file(engagement.id)).append(
         engagement=engagement.id,
         container=container,
@@ -83,6 +93,45 @@ def _record(
             "scope_decision": entry.scope_decision,
             "exit_code": exit_code,
             "duration_ms": duration_ms,
+        },
+    )
+    return entry.id
+
+
+def _capture_transcript(
+    obj: AppContext, engagement: Engagement, name: str, command_id: str
+) -> None:
+    """Redact, store, and audit a captured transcript."""
+
+    log_dir = obj.paths.workspace_dir(engagement.id) / "logs"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        ui.warn(f"cannot prepare the log directory {log_dir}: {exc}")
+        return
+    result = capture_transcript(
+        EvidenceStore(obj.paths.evidence_dir(engagement.id)),
+        log_dir / name,
+        command_id=command_id,
+    )
+    if result.error or result.evidence is None:
+        obj.audit(
+            "transcript.failed",
+            engagement=engagement.id,
+            data={"transcript": name, "command_id": command_id, "error": result.error},
+        )
+        ui.warn(f"transcript not captured: {result.error}")
+        return
+    obj.audit(
+        "transcript.captured",
+        engagement=engagement.id,
+        data={
+            "transcript": name,
+            "command_id": command_id,
+            "evidence_id": result.evidence.id,
+            "sha256": result.evidence.sha256,
+            "size": result.evidence.size,
+            "redactions": result.redactions,
         },
     )
 
@@ -143,6 +192,14 @@ def shell(
     action_class: ActionClass = typer.Option(
         ActionClass.enumerate, "--action-class", help=_ACTION_CLASS_HELP
     ),
+    transcript: bool = typer.Option(
+        False,
+        "--transcript",
+        help=(
+            "Record the session, redact it, and store it as evidence. Off by "
+            "default: a transcript can capture secrets."
+        ),
+    ),
 ) -> None:
     """Open an interactive shell in the engagement container."""
 
@@ -157,20 +214,35 @@ def shell(
         "checked": [],
         "reason": "interactive shell: argv is not known in advance",
     }
-    obj.audit("shell.opened", engagement=engagement.id, data={"container": name})
+    obj.audit(
+        "shell.opened",
+        engagement=engagement.id,
+        data={"container": name, "transcript": transcript},
+    )
     started = time.monotonic()
-    code = runtime.exec_interactive(name, ["/bin/bash"])
+    capture_name = transcript_name("shell") if transcript else ""
+    code = 127
     shell_binary = "/bin/bash"
-    if code == 127:
-        shell_binary = "/bin/sh"
-        code = runtime.exec_interactive(name, [shell_binary])
+    if transcript:
+        code = runtime.exec_interactive(
+            name, wrap_interactive(container_path(capture_name))
+        )
+        if code == 127:
+            # ``script`` is not in this image; keep the shell usable and say so.
+            ui.warn("'script' is unavailable in the runner; the session is not recorded")
+            capture_name = ""
+    if code == 127 or not transcript:
+        code = runtime.exec_interactive(name, ["/bin/bash"])
+        if code == 127:
+            shell_binary = "/bin/sh"
+            code = runtime.exec_interactive(name, [shell_binary])
     duration_ms = int((time.monotonic() - started) * 1000)
     obj.audit(
         "shell.closed",
         engagement=engagement.id,
         data={"container": name, "exit_code": code},
     )
-    _record(
+    command_id = _record(
         obj,
         engagement,
         name,
@@ -180,6 +252,8 @@ def shell(
         exit_code=code,
         duration_ms=duration_ms,
     )
+    if capture_name:
+        _capture_transcript(obj, engagement, capture_name, command_id)
     if code != 0:
         raise typer.Exit(code=code)
 
@@ -205,6 +279,14 @@ def run(
             "opt-out itself is recorded in the audit log."
         ),
     ),
+    transcript: bool = typer.Option(
+        False,
+        "--transcript",
+        help=(
+            "Record the command output, redact it, and store it as evidence. "
+            "Off by default: a transcript can capture secrets."
+        ),
+    ),
 ) -> None:
     """Run a one-off command in the engagement container."""
 
@@ -227,13 +309,22 @@ def run(
     _confirm_exploit(action_class)
     runtime, name = _ensure_running(obj, engagement)
     started = time.monotonic()
-    result = runtime.exec_capture(name, command)
+    capture_name = transcript_name("run") if transcript else ""
+    result = runtime.exec_capture(
+        name, wrap_argv(command, container_path(capture_name)) if capture_name else command
+    )
+    if capture_name and result.exit_code == 127:
+        # ``script`` is missing from the image: run the command unwrapped
+        # rather than reporting a failure that is really a missing recorder.
+        ui.warn("'script' is unavailable in the runner; the command is not recorded")
+        capture_name = ""
+        result = runtime.exec_capture(name, command)
     duration_ms = int((time.monotonic() - started) * 1000)
     if result.stdout:
         typer.echo(result.stdout, nl=not result.stdout.endswith("\n"))
     if result.stderr:
         typer.echo(result.stderr, nl=not result.stderr.endswith("\n"), err=True)
-    _record(
+    command_id = _record(
         obj,
         engagement,
         name,
@@ -243,6 +334,8 @@ def run(
         exit_code=result.exit_code,
         duration_ms=duration_ms,
     )
+    if capture_name:
+        _capture_transcript(obj, engagement, capture_name, command_id)
     if result.exit_code != 0:
         raise typer.Exit(code=result.exit_code)
 
