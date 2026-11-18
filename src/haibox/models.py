@@ -442,6 +442,26 @@ class ImageTool(StrictModel):
     name: str
     version: str
     verify: str
+    source: str = ""
+    checksum: str = ""
+    licence: str = ""
+    install_path: str = ""
+
+    @field_validator("source", "checksum", "licence", "install_path")
+    @classmethod
+    def _metadata_line(cls, value: str) -> str:
+        if value.splitlines() not in ([], [value]) or "\x00" in value:
+            raise ValueError("image tool metadata must be single-line")
+        if len(value) > 1024 or value.lstrip().startswith("-"):
+            raise ValueError("invalid image tool metadata")
+        return value
+
+    @field_validator("checksum")
+    @classmethod
+    def _valid_checksum(cls, value: str) -> str:
+        if value and not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("image tool checksum must be a lowercase SHA-256 hex digest")
+        return value
 
     @field_validator("name", "version", "verify")
     @classmethod

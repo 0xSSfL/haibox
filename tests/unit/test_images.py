@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 import yaml
@@ -195,13 +196,17 @@ def test_builder_rejects_dependency_cycles(tmp_path: Path) -> None:
         ImageBuilder(catalog, FakeRuntime()).build(catalog.load("alpha"))
 
 
-def test_verifier_runs_the_manifest_commands() -> None:
+def test_verifier_runs_the_manifest_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     catalog = ImageCatalog()
     manifest = catalog.load("web-security")
     runtime = FakeRuntime()
-    runtime.ephemeral_result = ExecResult(exit_code=0, stdout="verified\n", stderr="")
+    verify_id = UUID(int=0)
+    monkeypatch.setattr("haibox.images.verify.uuid4", lambda: verify_id)
+    boundary = f"\nhaibox-verify-{verify_id.hex}\n"
+    outputs = [f"{tool.name} {tool.version}\n" for tool in manifest.tools]
+    runtime.ephemeral_result = ExecResult(0, boundary.join(["", *outputs, ""]), "")
     output = ImageVerifier(catalog, runtime).verify(manifest)
-    assert output == "verified\n"
+    assert output == "".join(outputs)
     call = runtime.called("run_ephemeral")[0]
     assert call[0] == "haibox/web-security:0.1.0"
     script = call[1][1]
@@ -224,7 +229,7 @@ def test_verifier_reports_failure() -> None:
 
 
 def test_verification_script_only_checks_templates_when_present() -> None:
-    script = verification_script(_manifest())
+    script = verification_script(_manifest(), "marker")
     assert "/opt/nuclei-templates" not in script
     assert "ffuf -V" in script
 
