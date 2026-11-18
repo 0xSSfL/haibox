@@ -539,7 +539,11 @@ artifact. It reported **232 HIGH/CRITICAL** vulnerability findings (22
 CRITICAL) plus 25 secret findings under `/opt/nuclei-templates`. The scoped
 suppression file removed all 25 secret findings and no vulnerability findings.
 Those package and Go-module findings are why the base moved to Debian 13.
-The 2026-11-17 rebuild removed every Trivy CRITICAL finding and every
-language-package finding at HIGH/CRITICAL from the catalog; the MEDIUM, LOW,
-and UNKNOWN Go findings remain and do not count towards the gate. The scan is
+The 2026-11-13 Go-tool rebuild removed the 80 Go findings from
+`web-security`, its three CRITICAL ones among them; the 2026-11-17 rebuild
+propagated the rebuilt tools to `osint` and `full` and removed the Debian
+CRITICAL findings (`liblmdb0`, `libxml2`) and the two HIGH Cargo findings.
+The catalog has no Trivy CRITICAL finding and no language-package finding at
+HIGH/CRITICAL left; the MEDIUM, LOW, and UNKNOWN Go findings remain and do
+not count towards the gate. The scan is
 still not green on the Debian HIGH residue described above.

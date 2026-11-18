@@ -47,12 +47,14 @@ Delivered:
 - [x] add the full CLI/TUI/colour/JSON/confirmation surface;
 - [x] build and scan every catalog image variant (`core`, `network-security`,
       `web-security`, `ad-security`, `osint`, `full`);
-- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian fixes; the last CRITICAL findings and every language-package finding at HIGH/CRITICAL were removed on 2026-11-17 — the MEDIUM and UNKNOWN Go findings remain and are tracked separately — and none of the remaining HIGH advisories has a fix in the trixie-security snapshot the catalog pins);
+- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian fixes; the 2026-11-13 Go-tool rebuild removed the 80 Go findings from `web-security`, including its three CRITICAL ones, and the 2026-11-17 rebuild propagated the rebuilt tools to `osint` and `full` and removed the Debian CRITICAL findings and the two HIGH Cargo findings — the MEDIUM and UNKNOWN Go findings remain and are tracked separately — and none of the remaining HIGH advisories has a fix in the trixie-security snapshot the catalog pins);
 - [ ] optionally repeat on the KVM VM or dedicated server.
 
 **Exit criteria:** met for runtime verification; image digest and scan reports
-are recorded in `README.md`, [`docs/image-validation.md`](image-validation.md),
-and [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
+are recorded in [`docs/image-catalog.md`](image-catalog.md),
+[`docs/image-validation.md`](image-validation.md), and
+[`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md); the
+top-level `README.md` links to the same evidence.
 Dependency remediation remains tracked as an ongoing gate blocker.
 
 Status on 2026-11-17: build, `image verify`, both integration tests, the network
