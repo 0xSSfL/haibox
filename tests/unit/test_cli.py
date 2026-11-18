@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 import yaml
@@ -19,6 +20,7 @@ from haibox.audit import AuditLog
 from haibox.cli.app import main
 from haibox.errors import VpnError
 from haibox.evidence import EvidenceStore
+from haibox.images.catalog import ImageCatalog
 from haibox.paths import Paths
 from haibox.runtime.base import ExecResult
 from tests.conftest import invoke
@@ -416,7 +418,11 @@ def test_image_build_verify_and_scan_use_the_runtime(
     cli: FakeRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cli.ephemeral_result = ExecResult(exit_code=0, stdout="verified\n", stderr="")
+    verify_id = UUID(int=0)
+    monkeypatch.setattr("haibox.images.verify.uuid4", lambda: verify_id)
+    boundary = f"\nhaibox-verify-{verify_id.hex}\n"
+    pins = [f"verified {tool.version}\n" for tool in ImageCatalog().load("web-security").tools]
+    cli.ephemeral_result = ExecResult(0, boundary.join(["", *pins, ""]), "")
 
     result = invoke(cli_runner, paths, "image", "build", "web-security")
     assert result.exit_code == 0, result.output
