@@ -306,7 +306,8 @@ in [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
 `osint` and `full` are built `FROM haibox/web-security:0.1.0`, so they inherit
 the rebuilt tools. At the time of this section their recorded scan baselines
 predated the rebuild and were stale for the Go modules; they were rebuilt with
-it on 2026-11-17 and the matrix above is current.
+it on 2026-11-17, and the 2026-11-17 matrix further down this document is
+the current one.
 
 ### 2026-11-08 rebuild (Debian 13 trixie, snapshot 20261108)
 
@@ -507,9 +508,11 @@ The previous matrix (2026-11-09) is kept below for history.
 This is the matrix as it stood on 2026-11-09, before the 2026-11-13 Web
 Security Go-tool rebuild and the 2026-11-17 rebuild. The Web Security column
 was superseded by the [2026-11-13 Go-tool rebuild](#2026-11-13-web-security-go-tool-rebuild):
-147 HIGH, 0 CRITICAL, and no language-module finding left. The other five
-columns were unaffected by that rebuild. The matrix above is the history; the
-current results are in the 2026-11-17 matrix further up this page.
+147 HIGH, 0 CRITICAL, and the two HIGH `dirsearch` Cargo findings
+(`pyo3`, `quinn-proto`) that the 2026-11-17 rebuild removed with the native
+Rust tree. The other five columns were unaffected by that rebuild. The matrix
+above is the history; the current results are in the 2026-11-17 matrix further
+down this page.
 
 All six images use the same Debian snapshot (`20261108T000000Z`) and base digest as Web Security.
 Core installs only shell, file, and network triage packages. Network Security
