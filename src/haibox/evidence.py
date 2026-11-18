@@ -172,7 +172,13 @@ class EvidenceStore:
         try:
             # Set the mode on the temporary file: a failure after the rename
             # would otherwise leave a replaced manifest and a raised error.
-            os.fchmod(fd, 0o600)
+            # Close the descriptor if the mode cannot be set, since fdopen has
+            # not taken ownership yet.
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                os.close(fd)
+                raise
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(text)
                 handle.flush()
@@ -305,24 +311,32 @@ class EvidenceStore:
         stamp = iso_now().replace("-", "").replace(":", "").replace(".", "")
         stamp = stamp[:15] + "Z"
         safe_name = _SAFE_NAME_RE.sub("_", original_name)[:80] or "evidence"
-        evidence_id = ""
-        stored_name = ""
-        destination: Path | None = None
-        for _ in range(5):
-            evidence_id = f"ev-{stamp}-{digest[:8]}-{token_hex(3)}"
-            stored_name = f"{evidence_id}-{safe_name}"
-            candidate = self.root / stored_name
-            if not candidate.exists() and not candidate.is_symlink():
-                destination = candidate
-                break
-        if destination is None:
-            temp.unlink(missing_ok=True)
-            raise EvidenceError("could not allocate a unique evidence id")
 
         # Load under an exclusive lock and before the move: two captures that
         # both read the manifest would otherwise overwrite each other's entry,
-        # leaving a stored file unindexed.
-        with self._locked_manifest() as payload:
+        # leaving a stored file unindexed. The destination name is allocated
+        # *inside* the lock for the same reason: two writers that chose the same
+        # name outside it would overwrite one stored file with the other.
+        try:
+            holder = self._locked_manifest()
+        except BaseException:
+            _unlink_quietly(temp)
+            raise
+        destination: Path | None = None
+        with holder as payload:
+            evidence_id = ""
+            stored_name = ""
+            for _ in range(5):
+                evidence_id = f"ev-{stamp}-{digest[:8]}-{token_hex(3)}"
+                stored_name = f"{evidence_id}-{safe_name}"
+                candidate = self.root / stored_name
+                if not candidate.exists() and not candidate.is_symlink():
+                    destination = candidate
+                    break
+            if destination is None:
+                _unlink_quietly(temp)
+                raise EvidenceError("could not allocate a unique evidence id")
+            committed = False
             try:
                 temp.replace(destination)
                 entry = EvidenceEntry(
@@ -338,12 +352,17 @@ class EvidenceStore:
                 )
                 payload["entries"].append(entry.to_dict())
                 self._write(payload)
+                committed = True
             except BaseException as exc:
                 # Catch everything, not just EvidenceError: a stored file that
                 # no manifest lists is a silently unaccounted artefact, while a
                 # missing file with a live entry is at least detectable.
                 _unlink_quietly(temp)
-                _unlink_quietly(destination)
+                # Only roll back the stored file while the manifest does not
+                # reference it: once that write succeeded, removing it would
+                # delete a file a live entry describes.
+                if not committed:
+                    _unlink_quietly(destination)
                 if isinstance(exc, OSError):
                     raise EvidenceError(f"cannot store evidence: {exc}") from exc
                 raise
@@ -498,14 +517,18 @@ class EvidenceStore:
         # The manifest is rewritten under the same lock as an add, so a capture
         # that is committing cannot re-add the entry this removal drops.
         with self._locked_manifest() as payload:
-            # Unlink before the manifest write: if the write fails the entry is
-            # still listed with a missing file, which `verify` reports and a
-            # retry can fix. The other order leaves a file nothing lists.
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as exc:
-                raise EvidenceError(f"cannot remove evidence file: {exc}") from exc
             payload["entries"] = [
                 item for item in payload["entries"] if item.get("id") != evidence_id
             ]
             self._write(payload)
+            # Drop the payload after the manifest no longer references it. A
+            # failure here leaves a file nothing lists, which is recoverable;
+            # the other order destroys evidence that a failed write can no
+            # longer account for.
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise EvidenceError(
+                    f"evidence {evidence_id} was removed from the manifest but its "
+                    f"file could not be deleted: {exc}"
+                ) from exc

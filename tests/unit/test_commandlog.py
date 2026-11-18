@@ -290,6 +290,39 @@ def test_a_shell_quoted_value_is_redacted_whole() -> None:
         assert REDACTED in redacted, text
 
 
+def test_a_quoted_whole_argument_is_redacted() -> None:
+    """`shlex.join` quotes the whole word when an inline value contains a space."""
+
+    text = shlex.join(["tool", "--password=sample value"])
+    assert text == "tool '--password=sample value'"
+    redacted = redact_text(text)
+    assert "sample" not in redacted
+    assert "value" not in redacted
+
+
+def test_a_quoted_dash_value_is_a_value_but_a_bare_option_is_not() -> None:
+    # `--password -abc` is ambiguous, so the flag is kept and nothing hidden;
+    # `--password '-abc'` was quoted on purpose and is the value.
+    assert "secret" not in redact_text("tool --password '-abc secret'")
+    assert "abc" not in redact_text("tool --password '-abc'")
+    assert redact_text("tool --password -abc") == "tool --password -abc"
+
+
+def test_a_flag_at_the_end_of_a_transcript_line_does_not_eat_the_next_line() -> None:
+    text = "tool --token\n[+] host is up\ntool --password abc\n"
+    redacted = redact_text(text)
+
+    assert "[+] host is up" in redacted
+    assert "abc" not in redacted
+
+
+def test_an_unterminated_value_is_redacted_to_the_end() -> None:
+    redacted = redact_text("tool --password 'unterminated secret")
+
+    assert "secret" not in redacted
+    assert REDACTED in redacted
+
+
 def test_a_missing_credential_value_does_not_consume_the_next_option() -> None:
     # `--token` has no value; `--port 443` is a real option and must survive so
     # the next flag's value is still redacted.

@@ -135,8 +135,8 @@ class FakeRuntime:
         self.policies.pop(engagement_id, None)
 
     # -------------------------------------------------------------- containers
-    def create_container(self, spec: ContainerSpec) -> str:
-        self._record("create_container", spec)
+    def create_container(self, spec: ContainerSpec, *, scope_hash: str = "") -> str:
+        self._record("create_container", spec, scope_hash)
         if spec.name in self.containers:
             raise ContainerError(f"container already exists: {spec.name}")
         container_id = f"fake-{len(self.containers) + 1:04d}"

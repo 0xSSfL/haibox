@@ -315,6 +315,14 @@ def _vpn_network_payload(
     )
 
 
+def _scope_hash(spec: ContainerSpec) -> str:
+    """The hash the CLI computes after it validates the scope."""
+
+    from haibox.scope import compute_scope_hash, load_scope
+
+    return compute_scope_hash(load_scope(spec.scope_file))
+
+
 def _network_payload(
     name: str = "haibox-demo-net",
     *,
@@ -660,7 +668,7 @@ def test_reverify_container_refuses_an_extra_attachment(spec: ContainerSpec) -> 
     cli, runner = _cli(handler, network_profile="scoped")
 
     with pytest.raises(ContainerError, match="attached to"):
-        cli.reverify_container(scoped_spec)
+        cli.reverify_container(scoped_spec, scope_hash=_scope_hash(scoped_spec))
     assert not any(call[:1] == ["nft"] for call in runner.calls)
 
 
@@ -687,6 +695,79 @@ def test_reverify_container_refuses_a_scope_that_changed_after_validation(
 
     with pytest.raises(ScopeError, match="changed after it was validated"):
         cli.reverify_container(scoped_spec, scope_hash="f" * 64)
+
+
+def test_reverify_container_requires_a_validated_scope_hash(
+    spec: ContainerSpec,
+) -> None:
+    """A scoped revalidation without the validated hash could apply any scope."""
+
+    scoped_spec = dataclasses.replace(spec, network_profile="scoped")
+    attached = _payload(scoped_spec)
+    attached["NetworkSettings"] = {
+        "Networks": {scoped_spec.network: {"NetworkID": "network-id"}}
+    }
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if "inspect" in args:
+            return process_ok(json.dumps([attached]))
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler, network_profile="scoped")
+
+    with pytest.raises(ScopeError, match="requires the hash"):
+        cli.reverify_container(scoped_spec)
+    assert not any(call[:1] == ["nft"] for call in runner.calls)
+
+
+def test_reverify_container_refuses_container_network_sharing(
+    spec: ContainerSpec,
+) -> None:
+    """`container:<id>` mode reports no networks; it is not a `none` runner."""
+
+    none_spec = dataclasses.replace(spec, network="none", network_profile="none")
+    shared = _payload(none_spec)
+    shared["HostConfig"]["NetworkMode"] = "container:abc123"
+    shared["NetworkSettings"] = {"Networks": {}}
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if "inspect" in args:
+            return process_ok(json.dumps([shared]))
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler, network_profile="none")
+
+    with pytest.raises(ContainerError, match="network mode"):
+        cli.reverify_container(none_spec)
+    assert not any("start" in call for call in runner.calls)
+
+
+def test_reverify_container_refuses_a_recreated_network(spec: ContainerSpec) -> None:
+    """A bridge re-created under the same name is not the one the runner is on."""
+
+    scoped_spec = dataclasses.replace(spec, network_profile="scoped")
+    attached = _payload(scoped_spec)
+    attached["NetworkSettings"] = {
+        "Networks": {scoped_spec.network: {"NetworkID": "old-network-id"}}
+    }
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if "network" in args and "inspect" in args:
+            return process_ok(
+                _network_payload(network_profile="scoped", internal=True, network_id="new-id")
+            )
+        if "inspect" in args:
+            return process_ok(json.dumps([attached]))
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler, network_profile="scoped")
+
+    with pytest.raises(ContainerError, match="now resolves to"):
+        cli.reverify_container(scoped_spec, scope_hash=_scope_hash(scoped_spec))
+    assert not any(call[:1] == ["nft"] for call in runner.calls)
 
 
 def test_reverify_container_returns_the_identity_it_verified(spec: ContainerSpec) -> None:
@@ -750,7 +831,7 @@ def test_reverify_container_rechecks_the_policy_of_an_existing_runner(
     cli, runner = _cli(handler, network_profile="scoped")
 
     with pytest.raises(RuntimeFailure, match="does not default to drop"):
-        cli.reverify_container(scoped_spec)
+        cli.reverify_container(scoped_spec, scope_hash=_scope_hash(scoped_spec))
     assert any(call[0] == "nft" for call in runner.calls)
     assert not any("start" in call for call in runner.calls)
 

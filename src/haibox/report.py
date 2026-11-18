@@ -114,11 +114,26 @@ def _evidence_section(
     return lines
 
 
+def _command_verdict(commands: CommandLogVerification) -> list[str]:
+    verdict = "valid" if commands.valid else "INVALID"
+    if not commands.entries and not commands.valid:
+        verdict = "unreadable"
+    lines = [f"Command log: **{verdict}** ({commands.entries} entries)", ""]
+    if commands.error:
+        lines.extend([f"`{_cell(commands.error)}`", ""])
+    return lines
+
+
 def _audit_section(
     verification: AuditVerification, commands: CommandLogVerification | None = None
 ) -> list[str]:
     if not verification.entries and verification.valid:
-        return ["## Audit", "", "_No audit entries._", ""]
+        # An empty audit log still has to report the command log: a command
+        # entry with no audit back-link is exactly what that verdict says.
+        lines = ["## Audit", "", "_No audit entries._", ""]
+        if commands is not None and (commands.entries or not commands.valid):
+            lines.extend(_command_verdict(commands))
+        return lines
     if verification.valid:
         state = "valid"
     elif verification.error and not verification.entries:
@@ -142,13 +157,7 @@ def _audit_section(
     if commands is not None:
         # Provenance is only as good as the command chain behind it, so the
         # report states its state in the same place as the audit verdict.
-        verdict = "valid" if commands.valid else "INVALID"
-        if not commands.entries and not commands.valid:
-            verdict = "unreadable"
-        lines.append(f"Command log: **{verdict}** ({commands.entries} entries)")
-        lines.append("")
-        if commands.error:
-            lines.extend([f"`{_cell(commands.error)}`", ""])
+        lines.extend(_command_verdict(commands))
     return lines
 
 
@@ -296,8 +305,10 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
             valid=False, entries=0, last_hash="", error=str(exc)
         )
     try:
+        # One read for the verdict and the timeline: verifying a second read
+        # would let a change between them supply unverified rows.
         audit_entries = audit.read()
-        audit_verification = audit.verify()
+        audit_verification = audit.verify(audit_entries)
     except AuditError as exc:
         # Same rule as the command log: the report says the chain could not be
         # read instead of failing, and no timeline row claims its authority.
@@ -328,7 +339,15 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
             command_ids,
         )
     )
-    lines.extend(_timeline_section(evidence, timeline_commands, findings, audit_entries))
+    # A readable but hash-invalid chain does not authorise timeline rows either.
+    lines.extend(
+        _timeline_section(
+            evidence,
+            timeline_commands,
+            findings,
+            audit_entries if audit_verification.valid else [],
+        )
+    )
     lines.extend(_recommendations_section(findings))
     return "\n".join(lines)
 

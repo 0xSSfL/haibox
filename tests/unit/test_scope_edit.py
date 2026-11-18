@@ -223,10 +223,10 @@ def test_scope_diff_json_splits_widening_from_narrowing(
     assert payload["removed_excluded"] == []
 
 
-def test_scope_diff_labels_a_port_list_as_a_restriction(
+def test_a_port_added_to_an_existing_allow_list_reads_as_a_widening(
     prepared_paths: Paths, engagement, cli_runner
 ) -> None:
-    """Adding a port entry removes destinations, so it is not a green change."""
+    """`[443]` -> `[443, 80]` allows a destination that was refused before."""
 
     proposed = _scope_file(
         prepared_paths.data_dir, allowed=["10.10.20.5"], allowed_ports=[443, 80]
@@ -235,5 +235,26 @@ def test_scope_diff_labels_a_port_list_as_a_restriction(
     result = invoke(cli_runner, prepared_paths, "scope", "diff", str(proposed))
 
     assert result.exit_code == 1
-    assert "port restriction added" in result.output
-    assert "port added" not in result.output
+    assert "port allowed" in result.output
+    assert "restriction introduced" not in result.output
+
+
+def test_the_first_port_entry_reads_as_a_restriction(capsys) -> None:
+    """`[]` -> `[443]` refuses every destination on another port."""
+
+    from haibox.cli.scope_cmd import _report_diff
+    from haibox.scope import ScopeDiff
+
+    diff = ScopeDiff(
+        added=(),
+        removed=(),
+        added_ports=(443,),
+        removed_ports=(),
+        notes_changed=False,
+        added_allowed=("10.10.20.6",),
+    )
+
+    _report_diff(diff, had_port_list=False)
+
+    output = capsys.readouterr().out
+    assert "restriction introduced" in output

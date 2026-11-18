@@ -463,7 +463,7 @@ class DockerCli:
             )
         return info
 
-    def create_container(self, spec: ContainerSpec) -> str:
+    def create_container(self, spec: ContainerSpec, *, scope_hash: str = "") -> str:
         if self.inspect_container_optional(spec.name) is not None:
             raise ContainerError(f"container already exists: {spec.name}")
         engagement_id = spec.labels["haibox.engagement"]
@@ -475,7 +475,7 @@ class DockerCli:
             "isolated" if spec.network_profile == "none" else spec.network_profile
         )
         scoped_scope = (
-            self._scoped_scope(spec)
+            self._scoped_scope(spec, scope_hash)
             if network_profile == "scoped" and spec.network != "none"
             else None
         )
@@ -498,7 +498,7 @@ class DockerCli:
         return container_id
 
     @staticmethod
-    def _scoped_scope(spec: ContainerSpec) -> Scope:
+    def _scoped_scope(spec: ContainerSpec, scope_hash: str = "") -> Scope:
         """Load the scope and refuse one the network layer cannot enforce.
 
         A host name is resolved at scan time, so an address-based policy cannot
@@ -509,6 +509,11 @@ class DockerCli:
         """
 
         scope = load_scope(spec.scope_file)
+        if scope_hash and compute_scope_hash(scope) != scope_hash:
+            raise ScopeError(
+                "the scope file changed after it was validated; refusing to "
+                "apply a policy for a scope the engagement did not attest"
+            )
         network_rules(scope, reject_hostnames=True)
         return scope
 
@@ -586,6 +591,17 @@ class DockerCli:
             if isinstance(networks_raw, dict)
             else ()
         )
+        network_ids = (
+            tuple(
+                sorted(
+                    (str(name), str(entry.get("NetworkID", "")))
+                    for name, entry in networks_raw.items()
+                    if isinstance(entry, dict)
+                )
+            )
+            if isinstance(networks_raw, dict)
+            else ()
+        )
         return ContainerInfo(
             id=str(raw.get("Id", "")),
             name=str(raw.get("Name", "")).lstrip("/"),
@@ -596,6 +612,7 @@ class DockerCli:
             created=str(raw.get("Created", "")),
             network_mode=str(host.get("NetworkMode", "")),
             networks=networks,
+            network_ids=network_ids,
             started_at=str(state.get("StartedAt", "")),
             health=str((state.get("Health") or {}).get("Status", ""))
             if isinstance(state.get("Health"), dict)
@@ -841,29 +858,43 @@ class DockerCli:
         if self.inspect_container_optional(spec.name) is None:
             raise ContainerError(f"container {spec.name!r} does not exist")
         info = self._require_managed_container(spec.name, engagement_id)
-        # The network configuration must be exactly the specified one: an extra
-        # attachment is another way out of the engagement boundary.
-        expected = () if spec.network == "none" else (spec.network,)
-        if tuple(sorted(info.networks)) != tuple(sorted(expected)):
+        # The mode check applies to every profile, including `none`: a container
+        # in `container:<id>` mode reports an empty network map, which would
+        # otherwise look like the VLAN-less `none` case while sharing another
+        # container's namespace.
+        if info.network_mode != spec.network:
+            raise ContainerError(
+                f"refusing to start {spec.name!r}: its network mode is "
+                f"{info.network_mode!r}, expected {spec.network!r}"
+            )
+        # Docker may report the `none` network as a named entry; anything else
+        # is an attachment, and an extra attachment is another way out.
+        expected = ("none",) if spec.network == "none" else (spec.network,)
+        if tuple(sorted(info.networks)) not in ((), tuple(sorted(expected))):
             raise ContainerError(
                 f"refusing to start {spec.name!r}: it is attached to "
                 f"{list(info.networks) or 'no network'}, expected "
                 f"{list(expected) or 'no network'}"
             )
-        if spec.network != "none" and info.network_mode != spec.network:
-            raise ContainerError(
-                f"refusing to start {spec.name!r}: its network mode is "
-                f"{info.network_mode!r}, expected {spec.network!r}"
-            )
         if spec.network_profile != "scoped" or spec.network == "none":
             return info.id
-        self._require_network_profile(self.network_inspect(spec.network), "scoped")
-        scope = self._scoped_scope(spec)
-        if scope_hash and compute_scope_hash(scope) != scope_hash:
+        if not scope_hash:
             raise ScopeError(
-                "the scope file changed after it was validated; refusing to "
-                "apply a policy for a scope the engagement did not attest"
+                "revalidating a scoped runner requires the hash of the scope "
+                "that was already validated"
             )
+        network = self.network_inspect(spec.network)
+        self._require_network_profile(network, "scoped")
+        # The container's attachment records the network ID it is on. Comparing
+        # it with the network resolved by name refuses a bridge that was
+        # re-created (same name, new ID) since the container was attached.
+        pinned = dict(info.network_ids).get(spec.network, "")
+        if pinned and network.id and pinned != network.id:
+            raise ContainerError(
+                f"refusing to start {spec.name!r}: it is attached to network "
+                f"{pinned!r}, but {spec.network!r} now resolves to {network.id!r}"
+            )
+        scope = self._scoped_scope(spec, scope_hash)
         self._require_scoped_enforcement(spec, engagement_id, scope)
         return info.id
 

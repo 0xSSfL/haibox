@@ -184,6 +184,44 @@ def test_symlink_in_workspace_is_refused(prepared_paths: Paths, engagement) -> N
         export_engagement(prepared_paths, "demo")
 
 
+def _strip_scope_binding(paths: Paths, report) -> None:
+    """Re-hash the archived chain with every scope binding removed."""
+
+    import hashlib
+
+    from haibox.audit import GENESIS_HASH, _hash_payload
+
+    log = paths.engagement_audit_file("demo")
+    kept = []
+    for line in log.read_text().splitlines():
+        entry = json.loads(line)
+        data = entry.get("data")
+        if isinstance(data, dict) and "scope_hash" in data:
+            entry = {**entry, "data": {k: v for k, v in data.items() if k != "scope_hash"}}
+        kept.append(entry)
+    previous = GENESIS_HASH
+    rebuilt: list[str] = []
+    for seq, entry in enumerate(kept, start=1):
+        entry = {key: value for key, value in entry.items() if key != "hash"}
+        entry["seq"] = seq
+        entry["prev_hash"] = previous
+        entry["hash"] = _hash_payload(entry)
+        previous = entry["hash"]
+        rebuilt.append(json.dumps(entry))
+    replacement = ("\n".join(rebuilt) + "\n").encode("utf-8")
+    _rewrite(
+        report.path,
+        replace={"audit.jsonl": replacement},
+        patch_files=lambda files: [
+            {**item, "size": len(replacement), "sha256": hashlib.sha256(replacement).hexdigest()}
+            if item["path"] == "audit.jsonl"
+            else item
+            for item in files
+        ],
+        patch_manifest={"audit": {"entries": len(kept), "last_hash": previous}},
+    )
+
+
 def test_import_refuses_an_existing_engagement(prepared_paths: Paths, engagement) -> None:
     report = export_engagement(prepared_paths, "demo")
 
@@ -254,8 +292,6 @@ def test_manifest_records_the_expected_api_version(prepared_paths: Paths, engage
 
 
 def test_leftover_staging_directory_is_not_listed(prepared_paths: Paths, engagement) -> None:
-    from haibox.engagement import EngagementManager
-
     staging = prepared_paths.engagements_dir / ".import-demo"
     staging.mkdir()
     (staging / "engagement.yaml").write_text("id: demo\n", encoding="utf-8")
@@ -285,43 +321,57 @@ def test_import_refuses_a_scope_the_archived_chain_never_bound(
 
     _prepare(prepared_paths, engagement, tmp_path, evidence=False)
     report = export_engagement(prepared_paths, "demo")
-    log = prepared_paths.engagement_audit_file("demo")
-    entries = [json.loads(line) for line in log.read_text().splitlines()]
-    # Strip the binding from every scope event and re-hash the chain, so it is
-    # self-consistent and simply never attested this snapshot.
-    kept = []
-    for entry in entries:
-        data = entry.get("data")
-        if isinstance(data, dict) and "scope_hash" in data:
-            entry = {**entry, "data": {k: v for k, v in data.items() if k != "scope_hash"}}
-        kept.append(entry)
-    import hashlib
-
-    from haibox.audit import GENESIS_HASH, _hash_payload
-
-    previous = GENESIS_HASH
-    rebuilt: list[str] = []
-    for seq, entry in enumerate(kept, start=1):
-        entry = {key: value for key, value in entry.items() if key != "hash"}
-        entry["seq"] = seq
-        entry["prev_hash"] = previous
-        entry["hash"] = _hash_payload(entry)
-        previous = entry["hash"]
-        rebuilt.append(json.dumps(entry))
-    replacement = ("\n".join(rebuilt) + "\n").encode("utf-8")
-
-    _rewrite(
-        report.path,
-        replace={"audit.jsonl": replacement},
-        patch_files=lambda files: [
-            {**item, "size": len(replacement), "sha256": hashlib.sha256(replacement).hexdigest()}
-            if item["path"] == "audit.jsonl"
-            else item
-            for item in files
-        ],
-        patch_manifest={"audit": {"entries": len(kept), "last_hash": previous}},
-    )
+    _strip_scope_binding(prepared_paths, report)
 
     with pytest.raises(ArchiveError, match="does not attest"):
+        import_engagement(prepared_paths, report.path, as_id="restored")
+    assert not prepared_paths.engagement_dir("restored").exists()
+
+
+def test_check_refuses_an_archive_import_would_refuse(
+    prepared_paths: Paths, engagement, tmp_path: Path
+) -> None:
+    """`--check` must not approve what a real import rejects."""
+
+    _prepare(prepared_paths, engagement, tmp_path, evidence=False)
+    report = export_engagement(prepared_paths, "demo")
+    _strip_scope_binding(prepared_paths, report)
+
+    with pytest.raises(ArchiveError, match="does not attest"):
+        verify_archive(report.path)
+
+
+def test_force_records_the_replaced_binding(prepared_paths: Paths, engagement) -> None:
+    """A forced restore leaves the binding it replaced in the chain."""
+
+    report = export_engagement(prepared_paths, "demo")
+    before = EngagementManager(prepared_paths).load("demo").scope_hash
+
+    import_engagement(prepared_paths, report.path, force=True)
+
+    rows = [
+        json.loads(line)
+        for line in prepared_paths.engagement_audit_file("demo").read_text().splitlines()
+    ]
+    reattested = [row for row in rows if row.get("event") == "engagement.scope_changed"]
+    assert reattested[-1]["data"]["scope_hash"] == before
+    assert reattested[-1]["data"]["previous_scope_hash"] == before
+
+
+def test_a_rewritten_archive_is_caught_after_extraction(
+    prepared_paths: Paths, engagement, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The restored bytes, not just the first verify pass, have to match."""
+
+    _prepare(prepared_paths, engagement, tmp_path, evidence=False)
+    report = export_engagement(prepared_paths, "demo")
+
+    def tamper(source, destination, *args, **kwargs):
+        del args, kwargs
+        destination.write(source.read().replace(b"workspace notes", b"tampered"))
+
+    monkeypatch.setattr("haibox.archive.shutil.copyfileobj", tamper)
+
+    with pytest.raises(ArchiveError, match="does not match its checksum"):
         import_engagement(prepared_paths, report.path, as_id="restored")
     assert not prepared_paths.engagement_dir("restored").exists()

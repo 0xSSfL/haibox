@@ -94,7 +94,7 @@ def _report_validation(result, *, as_json: bool, subject: str) -> None:
         )
 
 
-def _report_diff(diff: ScopeDiff) -> None:
+def _report_diff(diff: ScopeDiff, *, had_port_list: bool) -> None:
     table = Table(box=box.SIMPLE_HEAD)
     table.add_column("Change")
     table.add_column("Entry")
@@ -108,13 +108,19 @@ def _report_diff(diff: ScopeDiff) -> None:
         table.add_row("[haibox.err]allowed removed[/haibox.err]", escape(entry))
     for entry in diff.removed_excluded:
         table.add_row("[haibox.ok]excluded removed[/haibox.ok]", escape(entry))
-    # A port list is an allow-list: adding one removes destinations, so it
-    # narrows, and removing one widens. Labelling them the other way round
-    # would show a widening change as a green one.
+    # A port list is an allow-list, so its direction depends on what was there:
+    # the first entry narrows the scope, an extra entry widens the allow-list,
+    # and removing the last one widens scope back to "any port".
+    if had_port_list:
+        added_label = "[haibox.err]port allowed[/haibox.err]"
+        removed_label = "[haibox.warn]port restriction tightened[/haibox.warn]"
+    else:
+        added_label = "[haibox.ok]port restriction introduced[/haibox.ok]"
+        removed_label = "[haibox.ok]port restriction removed[/haibox.ok]"
     for port in diff.added_ports:
-        table.add_row("[haibox.warn]port restriction added[/haibox.warn]", str(port))
+        table.add_row(added_label, str(port))
     for port in diff.removed_ports:
-        table.add_row("[haibox.ok]port restriction removed[/haibox.ok]", str(port))
+        table.add_row(removed_label, str(port))
     if diff.notes_changed:
         table.add_row("[haibox.info]notes changed[/haibox.info]", "-")
     if diff.authorized_by_changed:
@@ -364,7 +370,7 @@ def scope_diff(
             )
         )
     else:
-        _report_diff(diff)
+        _report_diff(diff, had_port_list=bool(current.allowed_ports))
         for error in validation.errors:
             console.print(f"[haibox.err]error:[/haibox.err] {escape(error)}")
     if diff.changed or not validation.valid:
@@ -410,7 +416,7 @@ def scope_edit(
     if not diff.changed:
         console.print("[haibox.muted]no change[/haibox.muted]")
         return
-    _report_diff(diff)
+    _report_diff(diff, had_port_list=bool(current.allowed_ports))
     if not yes:
         typer.confirm("Freeze this scope into the engagement?", abort=True)
     manager.set_scope(resolved, validation.normalised)

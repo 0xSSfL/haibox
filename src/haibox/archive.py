@@ -414,9 +414,22 @@ def verify_archive(archive: Path) -> ArchiveManifest:
                 raise ArchiveError("archive audit entry count does not match its manifest")
             if manifest.audit_entries and verification.last_hash != manifest.audit_last_hash:
                 raise ArchiveError("archive audit chain head does not match its manifest")
+            # Attest here as well as after extraction, so `import --check`
+            # cannot approve an archive that a real import would refuse.
+            attested = Path(temp_dir)
+            _write_member(tar, "engagement.yaml", attested / "engagement.yaml")
+            _write_member(tar, "scope.json", attested / "scope.json")
+            _archived_scope_attestation(attested, manifest.engagement_id)
     finally:
         tar.close()
     return manifest
+
+
+def _write_member(tar: tarfile.TarFile, name: str, destination: Path) -> None:
+    handle = tar.extractfile(name)
+    if handle is None:
+        raise ArchiveError(f"archive member {name} is not a regular file")
+    destination.write_bytes(handle.read())
 
 
 def import_engagement(
@@ -466,6 +479,14 @@ def import_engagement(
             with os.fdopen(fd, "wb") as out:
                 shutil.copyfileobj(handle, out)
             destination.chmod(int(item["mode"]))
+            # Verify what was actually restored: verification opened the
+            # archive earlier, so re-read the bytes on disk instead of trusting
+            # that the second open saw the same file.
+            restored = _sha256_file(destination)
+            if restored != str(item["sha256"]):
+                raise ArchiveError(
+                    f"restored member {item['path']} does not match its checksum"
+                )
     finally:
         tar.close()
 
@@ -479,6 +500,17 @@ def import_engagement(
     # fresh `engagement.scope_changed` written by the importer.
     attested = _archived_scope_attestation(staging, manifest.engagement_id)
 
+    previous_hash = ""
+    if root.exists():
+        try:
+            previous_hash = str(
+                yaml.safe_load((root / "engagement.yaml").read_text("utf-8")).get(
+                    "scope_hash"
+                )
+                or ""
+            )
+        except (OSError, ValueError, yaml.YAMLError):
+            previous_hash = ""
     if root.exists():
         shutil.rmtree(root)
     staging.replace(root)
@@ -514,6 +546,9 @@ def import_engagement(
                 "scope_hash": attested,
                 "reason": "restored from an archive",
                 "source_id": manifest.engagement_id,
+                # What the replaced binding was, so a `--force` that widens or
+                # narrows the scope leaves both hashes in the audit chain.
+                "previous_scope_hash": previous_hash,
             },
         )
     return ArchiveReport(

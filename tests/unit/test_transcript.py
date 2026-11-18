@@ -563,3 +563,53 @@ def test_capture_removes_the_transcript_even_when_storage_fails(
     finally:
         os.close(dir_fd)
     assert not (directory / name).exists()
+
+
+def test_an_empty_recording_is_reported_and_removed(tmp_path: Path) -> None:
+    """A reserved name the recorder never wrote to is not stored as evidence."""
+
+    directory = tmp_path / "logs"
+    directory.mkdir()
+    name = "run-20240101T000000Z-abcd.log"
+    (directory / name).write_bytes(b"")
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    store = EvidenceStore(tmp_path / "evidence")
+    try:
+        result = capture(store, name, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+
+    assert result.evidence is None
+    assert result.removed is True
+    assert result.error == "the recorder wrote nothing to the transcript"
+    assert store.list() == []
+    assert not (directory / name).exists()
+
+
+def test_a_failed_unlink_is_reported_as_a_cleanup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warning names what happened, even when the recording was stored."""
+
+    directory = tmp_path / "logs"
+    directory.mkdir()
+    name = "run-20240101T000000Z-abcd.log"
+    (directory / name).write_text("raw\n", encoding="utf-8")
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+
+    real_unlink = os.unlink
+
+    def unlink(target, *, dir_fd=None):
+        if target == name:
+            raise PermissionError("denied")
+        return real_unlink(target, dir_fd=dir_fd)
+
+    monkeypatch.setattr("haibox.transcript.os.unlink", unlink)
+    try:
+        result = capture(EvidenceStore(tmp_path / "evidence"), name, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+
+    assert result.evidence is not None
+    assert result.removed is False
+    assert result.cleanup_error == "denied"

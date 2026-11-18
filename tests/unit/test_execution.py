@@ -255,3 +255,11 @@ def test_starting_a_stopped_runner_revalidates_it_first(
     # Revalidation must happen before the runner is started.
     names = [call[0] for call in cli.calls]
     assert names.index("reverify_container") < names.index("start_container")
+    # And the start has to act on the ID that was verified: starting the name
+    # again would let a re-pointed name separate the check from the start.
+    started = [
+        arg for call in cli.calls if call[0] == "start_container" for arg in call[1]
+    ]
+    verified = cli.containers["haibox-demo"].id
+    assert started == [verified]
+    assert verified != "haibox-demo"

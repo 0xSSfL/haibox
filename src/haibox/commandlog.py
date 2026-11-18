@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from haibox.audit import AuditLog
+from haibox.audit import AuditLog, AuditVerification
 from haibox.errors import AuditError
 from haibox.utils.redact import redact, redact_args
 from haibox.utils.time import iso_now
@@ -241,7 +241,15 @@ class CommandLog:
         # The back-links are evidence only if the chain carrying them is
         # intact: a re-hashed audit log could otherwise vouch for a rewritten
         # command log entry by entry.
-        audit_state = audit.verify()
+        # One read for both the verdict and the back-links.
+        try:
+            audit_entries = audit.read()
+        except AuditError as exc:
+            audit_state = AuditVerification(
+                valid=False, entries=0, last_hash=GENESIS_HASH, error=str(exc)
+            )
+        else:
+            audit_state = audit.verify(audit_entries)
         if not audit_state.valid:
             return CommandLogVerification(
                 valid=False,
@@ -253,7 +261,7 @@ class CommandLog:
 
         by_id = {str(entry.get("id")): entry for entry in entries}
         recorded: dict[str, int] = {}
-        for audit_entry in audit.read():
+        for audit_entry in audit_entries:
             if audit_entry.get("event") != COMMAND_EVENT:
                 continue
             data = audit_entry.get("data")
@@ -272,7 +280,12 @@ class CommandLog:
                 # container and the argv; they are history, not a broken link.
                 # Require that shape, so a row that lost its link fields (an edit
                 # or a truncated write) is reported instead of skipped.
-                if set(data) <= {"container", "command"} and {"container", "command"} <= set(data):
+                legacy = (
+                    set(data) == {"container", "command"}
+                    and isinstance(data.get("container"), str)
+                    and isinstance(data.get("command"), list)
+                )
+                if legacy:
                     continue
                 return CommandLogVerification(
                     valid=False,

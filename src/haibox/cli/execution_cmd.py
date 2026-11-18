@@ -171,10 +171,11 @@ def _capture_transcript(
     except (OSError, HAIBOXError) as exc:
         ui.warn(f"cannot capture the transcript: {exc}")
         return
-    if result.evidence is not None and not result.removed:
+    if not result.removed:
         ui.warn(
             "the recorded transcript could not be removed from the workspace; "
-            "it stays there until the next capture sweeps it"
+            "it stays there until the next capture sweeps it "
+            f"({result.cleanup_error or 'unknown error'})"
         )
     if result.error or result.evidence is None:
         obj.audit(

@@ -41,21 +41,23 @@ def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerR
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     info = runtime.inspect_container_optional(spec.name)
+    target = spec.name
     if info is None:
         ensure_workspace_ownership(spec.workspace, spec.uid, spec.gid)
-        runtime.create_container(spec)
+        # Creation applies the scoped policy itself, so it gets the same
+        # validated hash: the adapter loads the scope from disk and must not
+        # apply one the engagement never attested. Start the ID it returns.
+        target = runtime.create_container(spec, scope_hash=scope_hash)
         obj.audit(
             "container.created",
             engagement=engagement.id,
             data={"name": spec.name, "image": spec.image},
         )
-    if info is not None and not info.running:
+    elif not info.running:
         # A stopped runner keeps the policy from its creation; the scope may
         # have been re-bound since. Revalidate before it runs again, and start
         # the ID that was verified rather than the mutable name.
         target = runtime.reverify_container(spec, scope_hash=scope_hash)
-    else:
-        target = spec.name
     if info is None or not info.running:
         runtime.start_container(target)
         obj.audit(
@@ -75,13 +77,13 @@ def container_create(
 
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
-    EngagementManager(obj.paths).require_active_scope(engagement.id)
+    scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     if runtime.inspect_container_optional(spec.name) is not None:
         raise ContainerError(f"container already exists: {spec.name}")
     ensure_workspace_ownership(spec.workspace, spec.uid, spec.gid)
-    container_id = runtime.create_container(spec)
+    container_id = runtime.create_container(spec, scope_hash=compute_scope_hash(scope))
     obj.audit(
         "container.created",
         engagement=engagement.id,

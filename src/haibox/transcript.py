@@ -52,6 +52,7 @@ class TranscriptResult:
     redactions: int
     error: str | None = None
     removed: bool = False
+    cleanup_error: str | None = None
 
 
 def transcript_name(prefix: str = "session") -> str:
@@ -292,12 +293,17 @@ def capture(
     evidence: EvidenceEntry | None = None
     redactions = 0
     removed = False
+    cleanup_error: str | None = None
     # The raw transcript must not survive this function on any path, so the
     # unlink lives in `finally`: an unexpected exception in redaction or storage
     # is exactly when the file would otherwise be left behind.
     try:
         data = read_untrusted(name, dir_fd=dir_fd)
-        if data:
+        if not data:
+            # A reserved name the recorder never wrote means `script` did not
+            # start. There is nothing to keep, but the operator should hear it.
+            error = "the recorder wrote nothing to the transcript"
+        else:
             redacted, redactions = redact_bytes(data)
             evidence = store.add_bytes(
                 redacted,
@@ -312,8 +318,11 @@ def capture(
         try:
             os.unlink(name, dir_fd=dir_fd)
             removed = True
-        except OSError:
+        except FileNotFoundError:
+            removed = True
+        except OSError as exc:
             removed = False
+            cleanup_error = str(exc)
     if error is None and evidence is None and data:
         error = "transcript was not stored"
     return TranscriptResult(
@@ -322,4 +331,5 @@ def capture(
         redactions=redactions,
         error=error,
         removed=removed,
+        cleanup_error=cleanup_error,
     )

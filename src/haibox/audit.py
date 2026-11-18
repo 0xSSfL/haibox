@@ -155,8 +155,16 @@ class AuditLog:
             return entries[-limit:] if limit else []
         return entries
 
-    def verify(self) -> AuditVerification:
-        entries = self.read()
+    def verify(self, entries: list[dict[str, Any]] | None = None) -> AuditVerification:
+        """Verify the chain, optionally over rows the caller already read.
+
+        A caller that also *uses* the rows must pass the same list: verifying
+        one read and consuming another lets a change between them supply
+        unverified entries.
+        """
+
+        if entries is None:
+            entries = self.read()
         previous = GENESIS_HASH
         for expected_seq, entry in enumerate(entries, start=1):
             if entry.get("seq") != expected_seq:
