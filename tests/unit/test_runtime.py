@@ -621,10 +621,13 @@ def test_scoped_container_fails_closed_without_a_bridge(spec: ContainerSpec) -> 
 def test_reverify_container_does_not_touch_the_policy_for_an_isolated_runner(
     spec: ContainerSpec,
 ) -> None:
+    attached = _payload(spec)
+    attached["NetworkSettings"] = {"Networks": {spec.network: {"NetworkID": "network-id"}}}
+
     def handler(args: list[str], kwargs: dict[str, Any]):
         del kwargs
         if "inspect" in args:
-            return process_fail("not found")
+            return process_ok(json.dumps([attached]))
         return process_fail("unexpected")
 
     cli, runner = _cli(handler)
@@ -634,6 +637,24 @@ def test_reverify_container_does_not_touch_the_policy_for_an_isolated_runner(
     # An isolated runner has no engagement table to re-apply.
     assert not any(call[:1] == ["nft"] for call in runner.calls)
     assert not any("network" in call for call in runner.calls)
+
+
+def test_reverify_container_refuses_a_missing_container(spec: ContainerSpec) -> None:
+    """A missing container must not trigger a policy write before `start` fails."""
+
+    scoped_spec = dataclasses.replace(spec, network_profile="scoped")
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if "inspect" in args:
+            return process_fail("not found")
+        return process_ok()
+
+    cli, runner = _cli(handler, network_profile="scoped")
+
+    with pytest.raises(ContainerError, match="does not exist"):
+        cli.reverify_container(scoped_spec)
+    assert not any(call[:1] == ["nft"] for call in runner.calls)
 
 
 def test_reverify_container_rechecks_the_policy_of_an_existing_runner(
@@ -653,6 +674,12 @@ def test_reverify_container_rechecks_the_policy_of_an_existing_runner(
             return process_ok(listing) if "list" in args else process_ok()
         if "network" in args and "inspect" in args:
             return process_ok(_network_payload(network_profile="scoped", internal=True))
+        if "inspect" in args:
+            attached = _payload(scoped_spec)
+            attached["NetworkSettings"] = {
+                "Networks": {scoped_spec.network: {"NetworkID": "network-id"}}
+            }
+            return process_ok(json.dumps([attached]))
         return process_fail("unexpected")
 
     cli, runner = _cli(handler, network_profile="scoped")

@@ -834,16 +834,17 @@ class DockerCli:
         """
 
         engagement_id = spec.labels["haibox.engagement"]
-        # Verify the container before re-applying policy: a foreign or
-        # unmanaged container must never cause nftables writes, and a container
+        # Verify the container before re-applying policy: a foreign, unmanaged,
+        # or missing container must never cause nftables writes, and a container
         # attached elsewhere is not this spec's runner.
-        if self.inspect_container_optional(spec.name) is not None:
-            info = self._require_managed_container(spec.name, engagement_id)
-            if spec.network != "none" and spec.network not in info.networks:
-                raise ContainerError(
-                    f"refusing to start {spec.name!r}: it is not attached to the "
-                    f"engagement network {spec.network!r}"
-                )
+        if self.inspect_container_optional(spec.name) is None:
+            raise ContainerError(f"container {spec.name!r} does not exist")
+        info = self._require_managed_container(spec.name, engagement_id)
+        if spec.network != "none" and spec.network not in info.networks:
+            raise ContainerError(
+                f"refusing to start {spec.name!r}: it is not attached to the "
+                f"engagement network {spec.network!r}"
+            )
         if spec.network_profile != "scoped" or spec.network == "none":
             return
         self._require_network_profile(self.network_inspect(spec.network), "scoped")

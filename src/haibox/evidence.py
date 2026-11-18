@@ -457,12 +457,14 @@ class EvidenceStore:
     def remove(self, evidence_id: str) -> None:
         entry = self.get(evidence_id)
         path = self.path_for(entry)
-        try:
-            path.unlink(missing_ok=True)
-        except OSError as exc:
-            raise EvidenceError(f"cannot remove evidence file: {exc}") from exc
-        payload = self._load()
-        payload["entries"] = [
-            item for item in payload["entries"] if item.get("id") != evidence_id
-        ]
-        self._write(payload)
+        # The manifest is rewritten under the same lock as an add, so a capture
+        # that is committing cannot re-add the entry this removal drops.
+        with self._locked_manifest() as payload:
+            payload["entries"] = [
+                item for item in payload["entries"] if item.get("id") != evidence_id
+            ]
+            self._write(payload)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise EvidenceError(f"cannot remove evidence file: {exc}") from exc
