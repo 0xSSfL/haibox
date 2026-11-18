@@ -102,7 +102,9 @@ image are fixed only in sid or forky, which the catalog does not build from,
 and the remaining 17 or 18 have no applicable fix. The pinned
 `debian:13-slim` base alone carried 49 HIGH findings in the 2026-11-09 scan,
 and only two of them (`apt` CVE-2026-109518 and `zlib` CVE-2026-85091) had a
-trixie fix; this rebuild picked both up. Per-image counts
+trixie fix; the 2026-11-13 build already carried both fixed versions
+(`apt` 3.0.4, `zlib1g` 1:1.3.dfsg+really1.3.1-1+deb13u1), and the 2026-11-17
+rebuild inherited them. Per-image counts
 are in [`image-catalog.md`](image-catalog.md); they are analysed in
 [`vulnerability-risk-register.md`](vulnerability-risk-register.md) and are not
 suppressed.

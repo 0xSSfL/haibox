@@ -385,8 +385,10 @@ This rebuild removes the last Trivy CRITICAL findings from the catalog. Trivy
 reports no CRITICAL finding in any of the six images; Grype's severity
 mapping rates the same Debian OS advisories Critical (28 matches per image),
 which is a difference in the databases' severity mapping over one OS
-population, not new exposure. Two Debian packages carried every Trivy CRITICAL
-finding:
+population, not new exposure. Two Debian packages carried every Trivy
+CRITICAL finding that came from the Debian base; the three CRITICAL findings
+in the Go binaries were separate and went with the 2026-11-13 Go-tool
+rebuild:
 
 - `liblmdb0` (CVE-2019-16224, CVE-2019-16225, CVE-2019-16227 CRITICAL, plus
   CVE-2019-16226 and CVE-2019-16228 HIGH) was pulled by
@@ -511,8 +513,8 @@ was superseded by the [2026-11-13 Go-tool rebuild](#2026-11-13-web-security-go-t
 147 HIGH, 0 CRITICAL, and the two HIGH `dirsearch` Cargo findings
 (`pyo3`, `quinn-proto`) that the 2026-11-17 rebuild removed with the native
 Rust tree. The other five columns were unaffected by that rebuild. The matrix
-above is the history; the current results are in the 2026-11-17 matrix further
-down this page.
+above is the history; the current results are in the
+[2026-11-17 matrix](#catalog-scan-and-verification-matrix-2026-11-17).
 
 All six images use the same Debian snapshot (`20261108T000000Z`) and base digest as Web Security.
 Core installs only shell, file, and network triage packages. Network Security
