@@ -44,9 +44,16 @@ The hash is recorded:
 
 On every path that can start or drive a runner (`container create|start|
 restart`, `run`, `shell`, `up`), `EngagementManager.require_active_scope`
-fails closed when the mounted scope differs from the snapshot, when the hash
-differs from the audit chain, when the engagement predates binding, or when the
-window is not open.
+fails closed when the mounted scope differs from the snapshot, when the
+snapshot has no frozen hash (a pre-binding engagement), when the hash differs
+from the audit chain, when the engagement predates binding, or when the window
+is not open.
+
+The audit chain is verified *before* its recorded hash is used, and only
+entries for that engagement are considered. Reading the last matching hash
+without checking the chain would let an appended or edited entry relocate the
+authority the binding rests on. A broken chain refuses the scope instead of
+reporting "not bound", because the two need different operator responses.
 
 Read-only paths (`report`, `export`, `evidence`, `audit`) deliberately do not
 enforce the window: evidence must stay reachable after an engagement closes.
@@ -69,29 +76,38 @@ audit hash inside the command entry it describes would be circular.
 must be referenced exactly once, and each reference must resolve.
 
 `redact_args` gained positional handling so `--password hunter2` redacts the
-separate value token; per-string redaction alone leaked it. A positional
-credential (`-u user:pass`) is still not detected — the helper errs toward
-over-redaction of flagged values, not toward parsing every tool's syntax.
+separate value token; per-string redaction alone leaked it. The argv parser and
+the text patterns now share one flag-name list, an inline value is redacted
+whole (including spaces), and a missing value does not swallow the following
+flag. A positional credential (`-u user:pass`) is still not detected — the
+helper errs toward over-redaction of flagged values, not toward parsing every
+tool's syntax.
 
 ### 3. Action classes are declared, and `exploit` needs a human
 
 `ActionClass` is `read_only`, `enumerate`, `vulnerability_check`, `exploit`.
 `run` and `shell` take `--action-class` (default `enumerate`); `exploit`
-requires an explicit confirmation even when `--yes` is set globally, and the
-class is recorded in the command log. The manual lane may run any class; the
+requires an explicit confirmation that `--yes` cannot satisfy
+(`ui.confirm_strict`), and the class is recorded in the command log. The manual lane may run any class; the
 future broker (M4) is expected to enforce a ceiling with the same primitive.
 
 ### 4. argv target literals are gated, and the gate says what it cannot see
 
 `run` checks unambiguous target literals — IP addresses, CIDRs, URLs,
 `address:port` — against the scope and exits 3 on a violation. CIDRs need a
-containing allowed network and are denied by any intersecting exclusion. A bare
-hostname is ambiguous with a file name (`out.txt`), so it is never auto-checked.
+containing allowed network and are denied by any intersecting exclusion.
+`host:port` is checked even when the host is a name, because a hostname cannot
+match an IP/CIDR rule and so fails closed; hostnames are refused in the scope
+file anyway (ADR-0012). A bare hostname with no port is ambiguous with a file
+name (`out.txt`), so it is still never auto-checked — that limit is unchanged.
 
 `--check-only` evaluates the gate without running anything;
-`--skip-scope-check` is an audited opt-out. This gate is advisory and
-deliberately narrow: the network layer (ADR-0012) is the control that does not
-depend on argv.
+`--skip-scope-check` is an audited opt-out; the two are mutually exclusive,
+since checking nothing and reporting success is worse than refusing the
+combination. After the exploit confirmation and before execution the scope hash
+is re-checked, so a scope changed between gate and exec cannot inherit the
+earlier decision. This gate is advisory and deliberately narrow: the network
+layer (ADR-0012) is the control that does not depend on argv.
 
 ## Consequences
 
@@ -120,14 +136,17 @@ depend on argv.
 
 ## Verification
 
-Unit tests (`make check`, 772 passed / 6 skipped, 2026-11-17) cover: creation
+Unit tests (`make check`, 797 passed / 6 skipped, 2026-11-17) cover: creation
 stamping and audit recording; hash changes on entry and window edits; expired
 and not-yet-valid windows refused; tampered scope file and tampered snapshot
-refused; unbound legacy engagement refused then bound; bind refusing a drifted
-file and being idempotent; `validate_scope` preserving lifecycle fields; the
-command-log chain, tamper detection, duplicate and missing audit references;
-argv/CIDR gate cases including IPv6 and exclusions; exploit confirmation;
-`--check-only`; `--skip-scope-check`; `audit verify` covering the command log.
+refused; a broken audit chain refusing the binding; a frozen hash with no
+audit binding refused; unbound legacy engagement refused then bound; bind
+refusing a drifted file and being idempotent; `validate_scope` preserving
+lifecycle fields; the command-log chain, tamper detection, duplicate and
+missing audit references; argv/CIDR gate cases including IPv6, exclusions, and
+a hostname `host:port` that fails closed; exploit confirmation that `--yes`
+cannot satisfy; `--check-only`; `--skip-scope-check`; the refusal of
+`--check-only --skip-scope-check`; `audit verify` covering the command log.
 
 **Not verified:** none of this has run against a real Docker endpoint. The
 gates are exercised through the fake runtime, and no integration test asserts

@@ -137,8 +137,12 @@ but on an excluded port, or a hostname that resolves outside scope.
   snapshot does not match, the binding is missing, or the window is closed
   (ADR-0013);
 - `run` refuses unambiguous out-of-scope target literals in argv (IPs, CIDRs,
-  URLs, `address:port`) and exits 3; `--skip-scope-check` is an audited
-  opt-out, and every command records its scope decision in the command log.
+  URLs, `address:port`) and exits 3; a named host with a port is checked and
+  fails closed rather than being skipped; `--skip-scope-check` is an audited
+  opt-out, and every command records its scope decision in the command log;
+- the scope hash is re-checked after the exploit confirmation and before
+  execution, so a scope edited between gate and exec does not inherit the
+  earlier decision.
 
 **Residual risk (high for the default profile):** the argv gate is advisory and
 cannot see targets supplied through stdin, a config file, a wordlist, a bare
@@ -261,11 +265,13 @@ into a runner, or exposed through process arguments.
 **Current mitigations:**
 - secrets live in a host-only mode-0600 file;
 - the CLI never prints secret values;
-- audit redaction covers password/token/authorization/URL-userinfo patterns,
-  and a flag with a separate value (`--password hunter2`) is redacted
-  positionally in the command log;
-- transcripts are opt-in, redacted host-side before storage, and only the
-  redacted copy survives in the workspace;
+- audit redaction covers password/token/authorization/URL-userinfo patterns;
+  one flag-name list drives both argv and text redaction, a flag with a
+  separate value (`--password hunter2`) is redacted positionally, and an
+  inline value is redacted whole;
+- transcripts are opt-in and read through a no-follow descriptor; the redacted
+  bytes are stored as evidence and the workspace copy is removed, so the only
+  surviving copy is host-side and never rewritten in place;
 - secrets are not in `RuntimeSettings.environment` unless a profile explicitly
   adds an environment variable (profiles cannot read the secret store).
 
@@ -293,9 +299,11 @@ symlink, or deletes the manifest.
   the command that produced it (ADR-0013);
 - evidence can reference its producing command, and the report marks a
   reference that no longer resolves instead of hiding it;
-- pruning evidence is a dry run by default, and a deletion is audited with the
-  evidence id, hash, and size, so cleanup leaves a trace rather than a hole
-  (ADR-0014).
+- pruning evidence is a dry run by default; the candidate set (id, hash, size)
+  is audited before anything is unlinked and the deletion is audited after, so
+  cleanup leaves a trace even if it is interrupted (ADR-0014);
+- usage measurement does not follow links, so a link planted in the workspace
+  cannot inflate usage or make the tool disclose whether a host path exists.
 
 **Residual risk:** a host user with write access can rewrite both the file and
 the manifest. This is tamper-evident, not tamper-proof. Off-VM, append-only
@@ -309,7 +317,9 @@ backup is required for real assurance.
 validation, redaction before storage. The command log is a second chain, and
 `audit verify --engagement` requires each command entry to be referenced
 exactly once by the audit chain and each reference to resolve, so editing one
-side breaks a link the other detects.
+side breaks a link the other detects. The scope binding verifies the chain
+before using a recorded hash, so an appended entry cannot relocate the
+authority the permission to run rests on.
 
 **Residual risk:** a host user can rewrite the entire chain. The log is not
 signed and is not shipped off-host. The future vault identity and remote
@@ -326,7 +336,9 @@ replaced with malicious content.
 - Debian snapshot date pinned;
 - nuclei templates pinned to a commit;
 - image labels record the tool digest;
-- optional trivy/grype scan.
+- optional trivy/grype scan;
+- `haibox image inventory` records what the manifest declares, and a weekly
+  workflow can compare a fresh scan against a committed baseline (ADR-0015).
 
 **Residual risk:** no signature verification, no SBOM attestation, no
 reproducible-build proof. Go module and PyPI installs still fetch from the

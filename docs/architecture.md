@@ -219,9 +219,11 @@ scans are recorded. See [`image-catalog.md`](image-catalog.md).
   ids, and an optional command id. References are validated at write time and
   marked unresolved at render time if they disappear later.
 - **Transcripts** (`transcript.py`): opt-in capture through `script` inside the
-  runner, redacted host-side, stored as evidence tagged `transcript`, and
-  linked to the command that produced it. Only the redacted copy survives in
-  the workspace.
+  runner. The workspace file is runner-controlled, so it is read through a
+  no-follow descriptor, required to be a regular file, redacted in memory, and
+  stored through `EvidenceStore.add_bytes` as evidence tagged `transcript` and
+  linked to the command that produced it; the workspace entry is then unlinked.
+  Nothing rewrites an untrusted inode, and no raw transcript survives.
 - **Usage and retention** (`retention.py`): measured footprint per engagement,
   and a dry-run-by-default evidence prune whose deletions are audited with id,
   hash, and size.
@@ -268,7 +270,8 @@ runtime.exec_capture
   ▼
 CommandLog.append → command.executed audit entry (command id + hash)
   ▼
-optional transcript: redact → evidence store → transcript.captured audit entry
+optional transcript: no-follow read → in-memory redact → evidence store →
+  transcript.captured audit entry → unlink the workspace copy
 ```
 
 ## 5. Data classification

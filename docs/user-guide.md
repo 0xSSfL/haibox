@@ -470,11 +470,13 @@ scan results are recorded in [`image-validation.md`](image-validation.md),
   redacted argv, action class, scope decision, exit code, and duration. Each
   entry is referenced by hash from the audit chain, and `audit verify
   --engagement` checks both.
-- `exploit`-class commands require an explicit confirmation. This is the
-  primitive a future AI broker will be held to.
-- Transcript capture is off by default and opt-in per command; the stored copy
-  is redacted host-side. Redaction is pattern-based, so treat a transcript as
-  potentially sensitive even after redaction.
+- `exploit`-class commands require an explicit confirmation that `--yes` does
+  not satisfy. This is the primitive a future AI broker will be held to.
+- Transcript capture is off by default and opt-in per command. The runner's
+  copy is read through a no-follow descriptor, redacted in memory, stored as
+  evidence linked to the command, and then removed from the workspace — the raw
+  transcript does not survive the session. Redaction is pattern-based, so treat
+  the stored transcript as potentially sensitive even after redaction.
 
 The isolated profile blocks host services, the host LAN, Docker bridges, public
 IPv4/IPv6, DNS, HTTP, and the metadata address. Container-to-container traffic on

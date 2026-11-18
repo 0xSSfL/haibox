@@ -55,6 +55,18 @@ Trivy and Grype JSON, and computes `new`, `resolved`, `unchanged`. With no
 baseline it reports `baseline_missing` and does not fail, so the first
 scheduled run cannot be a false alarm.
 
+Two properties keep the comparison honest:
+
+- **A severity increase is new.** An advisory that was MEDIUM in the baseline
+  and is CRITICAL now keeps its identity, so a set difference would call it
+  unchanged. Any crossing from outside the gate severities into them is
+  reported as new.
+- **A malformed input is an error, not a clean scan.** A row with no package
+  name or an unreadable severity raises instead of being dropped, because a
+  dropped row would make a scan look clean. Structural junk (a `null` where a
+  list belongs) is still ignored. A baseline for a different image is refused
+  rather than compared.
+
 `scripts/scan-delta.py` is a thin CLI over it: exit 0 when there are no new
 HIGH/CRITICAL findings or no baseline, exit 1 when there are.
 
@@ -62,8 +74,13 @@ HIGH/CRITICAL findings or no baseline, exit 1 when there are.
 `haibox` Docker context, `image build --reuse-dependencies`, a pinned Trivy
 (with a checksum-verified download), an OS-package coverage assertion, the
 delta against `images/<name>/scan-baseline.json` when present, and the full
-reports plus deltas uploaded as artifacts on every outcome. It has read-only
-repository permissions and uses no secrets.
+reports plus deltas uploaded as artifacts on every outcome. An image without a
+baseline emits a `::warning::` and a step-summary line saying the gate is
+inactive for it: a green run without a baseline is not evidence that an image
+did not change. The Docker-context step is idempotent. The workflow has
+read-only repository permissions, uses no secrets, and pins third-party actions
+by major tag like the other two workflows in this repository — pinning them by
+commit SHA is a follow-up for all three together, not a change made here.
 
 No baseline file is committed. Committing one without a real scan would be a
 fabricated baseline.
@@ -98,7 +115,9 @@ opt-in rule (a liveness probe is never a drift failure), all six catalog
 manifests still parsing, the CLI inventory command including the symlink
 refusal, drift attribution to the correct tool, script framing with stderr
 merged, delta with and without a baseline, new/resolved/unchanged, severity
-filtering, stable ids, and malformed report tolerance.
+filtering, stable ids, a below-gate to above-gate escalation counted as new, a
+refusal to compare different images, and malformed rows raising instead of
+producing a clean summary.
 
 **Not verified:** no image was built, no scanner ran, and the workflow did not
 execute. `docs/image-catalog.md` and `docs/image-validation.md` are unchanged

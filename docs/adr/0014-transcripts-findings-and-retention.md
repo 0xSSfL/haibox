@@ -24,16 +24,29 @@ ADR-0013 made a command traceable. Four workflow gaps remained:
 ### Transcripts are opt-in, redacted, and stored as evidence
 
 `run --transcript` and `shell --transcript` wrap the command with `script`
-inside the runner, writing to `/workspace/logs` (the only writable path). After
-the command ends, the host redacts the file in place, stores it as evidence
-tagged `transcript`, links it to the command that produced it, and leaves only
-the redacted copy in the workspace.
+inside the runner, writing to `/workspace/logs` (the only writable path). That
+file is runner-controlled data: the runner can replace it with a link to any
+host path the mount reaches. The host therefore treats it as untrusted input
+rather than as a file to fix up:
+
+1. read it through a no-follow descriptor and require a regular file;
+2. redact the bytes in memory;
+3. store exactly those bytes with `EvidenceStore.add_bytes`, tagged
+   `transcript` and linked to the command;
+4. unlink the workspace entry.
+
+Nothing rewrites the workspace inode, nothing reopens the path after the read,
+and the raw transcript does not survive the session at all. A planted link is
+removed (its directory entry, not its target) and `transcript.failed` says why.
 
 - Off by default: a transcript can capture secrets.
 - `script -e` is required so the recorded command's exit code survives;
   `script -c` is fed a `shlex`-quoted argv, never a concatenated shell string.
-- If `script` is missing from the image, the command runs unrecorded and the
-  operator is told, rather than the command failing for a missing recorder.
+- `script` is probed with a read-only `command -v` before the command is
+  wrapped, so a missing recorder runs the command unrecorded and tells the
+  operator, rather than running a wrapper that fails for its own reason.
+- The workspace log directory is created before the recording starts, because
+  the runner cannot create it and `script` would otherwise fail.
 - A capture failure is audited (`transcript.failed`) and does not fail the
   command.
 
@@ -65,9 +78,12 @@ enforced: a real quota needs XFS project quotas or Docker storage options, which
 this project does not configure on the host.
 
 `evidence prune --older-than DAYS` lists candidates by default. With `--apply`
-it requires confirmation and audits every deletion with the evidence id, hash,
-and size, so the chain records what left. An unparseable `added_at` is never a
-reason to delete.
+it requires confirmation, records `evidence.prune_started` with the candidates
+(id, hash, size) **before** unlinking anything, and records `evidence.pruned`
+afterwards, so a crash mid-prune still leaves a complete account of what was
+authorised. A blank `--tag` is refused rather than silently widening the
+selection to every entry, and an unparseable `added_at` is never a reason to
+delete.
 
 ### One readiness command
 
@@ -93,7 +109,9 @@ paths; it adds no privileged option.
   `user:pass`, a bespoke token format) can survive a transcript.
 - A transcript is still a copy of tool output; it is untrusted data, and nothing
   parses or executes it.
-- Usage is a snapshot, not a monitor, and it is not a quota.
+- Usage is a snapshot, not a monitor, and it is not a quota. It does not follow
+  links: a symlink in the workspace is counted as an entry, not as the host
+  bytes behind it.
 - Retention has no scheduled sweep; it is operator-invoked.
 - Timeline ordering uses recorded timestamps; a clock skew between the host and
   a container shows up as ordering, not as an error.
@@ -101,11 +119,14 @@ paths; it adds no privileged option.
 ## Verification
 
 Unit tests cover script wrapping and quoting, idempotent redaction, evidence
-linking and tags, the missing-recorder path, unresolved-reference marking,
+linking and tags, refusal of a symlinked or non-regular transcript with the
+target left intact, the missing-recorder path (including a probe that fails
+because the container is gone), unresolved-reference marking,
 severity ordering, empty-section wording, stale selection by age and tag,
-dry-run versus applied pruning with audit contents, usage totals and the
+dry-run versus applied pruning with the ordering of the two audit entries and
+an empty tag refused, usage totals that ignore a linked host directory and the
 over-limit exit, and the preflight aggregation including a deliberately corrupt
-findings manifest.
+findings manifest and a manifest that disappeared after an audited add.
 
 **Not verified:** the `script` wrapper has not run inside a real image, so
 whether the shipped images contain `script` and whether `-e`/`-c` behave as
