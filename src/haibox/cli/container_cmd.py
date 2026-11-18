@@ -54,6 +54,15 @@ def _ensure_egress_proxy(
     spec = _egress_spec(obj, engagement)
     if spec is None:
         return None
+    # The proxy joins the engagement network, so the network has to exist
+    # before the proxy container is created: Docker cannot attach a
+    # container to a network that is not there yet.
+    profile = engagement.runtime.network_mode
+    runtime.ensure_network(
+        spec.network,
+        engagement.id,
+        None if profile == "none" else profile,
+    )
     if runtime.inspect_container_optional(spec.name) is None:
         runtime.create_egress_proxy(spec)
         obj.audit(

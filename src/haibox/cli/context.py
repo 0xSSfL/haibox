@@ -10,6 +10,7 @@ import typer
 from rich.console import Console
 
 from haibox.audit import AuditLog
+from haibox.engagement import EngagementManager
 from haibox.models import HAIBOXConfig
 from haibox.paths import Paths
 from haibox.runtime.base import ContainerRuntime
@@ -50,6 +51,11 @@ class AppContext:
             self.audit_log(engagement, chain=engagement).append(
                 event, engagement=engagement, data=data
             )
+
+    def engagements(self) -> EngagementManager:
+        """The engagement manager, wired to the vault and the sink."""
+
+        return EngagementManager(self.paths, vault=self.vault, sink=self.sink)
 
     def audit_log(self, engagement: str | None = None, *, chain: str = "platform") -> AuditLog:
         """The audit chain of an engagement or of the platform."""

@@ -248,7 +248,7 @@ def scope_edit(
     """Edit the scope, validate it, and freeze the new snapshot."""
 
     obj = get_context(ctx)
-    manager = EngagementManager(obj.paths)
+    manager = obj.engagements()
     resolved = _engagement_id(obj, engagement_id)
     current = manager.scope(resolved)
 

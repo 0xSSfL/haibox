@@ -27,7 +27,9 @@ from haibox.models import (
 from haibox.paths import Paths, validate_engagement_id
 from haibox.profiles import load_profile
 from haibox.scope import load_scope, scope_to_json
+from haibox.sink import Sink
 from haibox.utils.time import utc_now
+from haibox.vault import Vault
 
 
 def _atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
@@ -48,8 +50,24 @@ def _atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
 
 
 class EngagementManager:
-    def __init__(self, paths: Paths) -> None:
+    """The engagement lifecycle.
+
+    The vault and the sink are optional: without them the audit chain stays
+    where it always was.  With them, every lifecycle event is written
+    through the same chain writer the CLI uses, so the event also reaches
+    the off-VM sink and a failed sink copy fails the command.
+    """
+
+    def __init__(
+        self,
+        paths: Paths,
+        *,
+        vault: Vault | None = None,
+        sink: Sink | None = None,
+    ) -> None:
         self.paths = paths
+        self.vault = vault
+        self.sink = sink
 
     # ------------------------------------------------------------------ create
     def create(
@@ -353,10 +371,19 @@ class EngagementManager:
         self.clear_current(engagement_id)
 
     # ------------------------------------------------------------------- audit
+    def _platform_log(self) -> AuditLog:
+        return AuditLog(
+            self.paths.platform_audit_file(),
+            vault=self.vault,
+            sink=self.sink,
+            chain="platform",
+        )
+
     def _audit(self, engagement_id: str, event: str, data: dict[str, Any]) -> None:
-        AuditLog(self.paths.engagement_audit_file(engagement_id)).append(
-            event, engagement=engagement_id, data=data
-        )
-        AuditLog(self.paths.platform_audit_file()).append(
-            event, engagement=engagement_id, data=data
-        )
+        AuditLog(
+            self.paths.engagement_audit_file(engagement_id),
+            vault=self.vault,
+            sink=self.sink,
+            chain=engagement_id,
+        ).append(event, engagement=engagement_id, data=data)
+        self._platform_log().append(event, engagement=engagement_id, data=data)

@@ -78,12 +78,30 @@ class EgressDecision:
         }
 
 
-def _is_blocked_address(host: str) -> str | None:
-    """Return the reason a literal address is never reachable, if any."""
+def _normalise_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse a literal address, folding an IPv4-mapped IPv6 address to IPv4.
+
+    ``::ffff:169.254.169.254`` is the same host as ``169.254.169.254``.  A
+    scope that names the mapped form must not reach it, so the mapped address
+    is reduced before the blocked ranges are compared.
+    """
 
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address):
+        mapped = address.ipv4_mapped
+        if mapped is not None:
+            return mapped
+    return address
+
+
+def _is_blocked_address(host: str) -> str | None:
+    """Return the reason a literal address is never reachable, if any."""
+
+    address = _normalise_address(host)
+    if address is None:
         return None
     for network in _BLOCKED_NETWORKS:
         if address in network:
@@ -136,9 +154,8 @@ class EgressPolicy:
         return cls(ScopeRules.from_mapping(raw))
 
     def _blocked(self, host: str) -> str | None:
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
+        address = _normalise_address(host)
+        if address is None:
             return None
         for network in self.blocked_networks:
             if address in network:

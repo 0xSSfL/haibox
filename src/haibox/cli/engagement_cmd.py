@@ -120,7 +120,7 @@ def engagement_init(
             )
         except PydanticValidationError as exc:
             raise ValidationError(f"invalid healthcheck: {exc}") from exc
-    manager = EngagementManager(obj.paths)
+    manager = obj.engagements()
     profile_name = profile or obj.config.defaults.profile
     try:
         engagement = manager.create(
@@ -239,7 +239,7 @@ def engagement_archive(
 
     obj = get_context(ctx)
     engagement = EngagementManager(obj.paths).resolve(engagement_id)
-    EngagementManager(obj.paths).archive(engagement.id)
+    obj.engagements().archive(engagement.id)
     console.print(f"Archived engagement [bold]{engagement.id}[/bold]")
 
 
@@ -255,7 +255,7 @@ def engagement_destroy(
     """Delete an engagement and its local data."""
 
     obj = get_context(ctx)
-    manager = EngagementManager(obj.paths)
+    manager = obj.engagements()
     engagement = manager.resolve(engagement_id)
     if not yes:
         typer.confirm(

@@ -83,3 +83,26 @@ def test_a_broken_scope_file_is_refused(tmp_path) -> None:
     path.write_text("[]", encoding="utf-8")
     with pytest.raises(ScopeError):
         EgressPolicy.from_file(path)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+    ],
+)
+def test_an_ipv4_mapped_address_is_folded_before_the_blocked_ranges(host: str) -> None:
+    """``::ffff:169.254.169.254`` is the metadata address, mapped form or not."""
+
+    scope = Scope(allowed=[host], allowed_ports=[80])
+    policy = EgressPolicy(ScopeRules.from_scope(scope))
+    assert not policy.check(host, 80).allowed
+
+
+def test_an_ipv4_mapped_address_is_refused_even_when_the_scope_names_it() -> None:
+    scope = Scope(allowed=["::ffff:169.254.169.254"], allowed_ports=[80])
+    policy = EgressPolicy(ScopeRules.from_scope(scope))
+    decision = policy.check("::ffff:169.254.169.254", 80)
+    assert not decision.allowed
+    assert "blocked range" in decision.reason

@@ -175,6 +175,14 @@ class ContainerRuntime(Protocol):
 
     def remove_policy(self, engagement_id: str) -> None: ...
 
+    def ensure_network(
+        self,
+        name: str,
+        engagement_id: str,
+        network_profile: NetworkProfile | None = None,
+    ) -> None:
+        """Create the engagement network if it does not exist yet."""
+
     def network_connect(self, container: str, network: str) -> None:
         """Attach a running or created container to another managed network."""
 

@@ -91,6 +91,19 @@ def test_the_proxy_is_created_before_the_runner(
     assert "network_connect" in names
 
 
+def test_the_engagement_network_exists_before_the_proxy(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    """Docker cannot attach a container to a network that does not exist."""
+
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+
+    names = [call for call, _ in cli.calls]
+    assert "ensure_network" in names
+    assert names.index("ensure_network") < names.index("create_egress_proxy")
+
+
 def test_the_runner_is_pointed_at_the_proxy(
     cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
 ) -> None:

@@ -1,9 +1,11 @@
 # ADR-0013: Vault identity, off-VM sink, workspace quotas, and scoped egress
 
 - Status: Accepted; implemented in M2. The vault identity, the append-only
-  off-VM sink, the workspace quota, and the egress proxy policy are in the
-  source. The proxy image, its container lifecycle, and the end-to-end scoped
-  egress path remain open (see `docs/roadmap.md`).
+  off-VM sink, the workspace quota, the egress proxy policy, and the proxy's
+  container lifecycle are in the source, and the proxy was exercised against
+  a real Docker endpoint. The end-to-end scoped engagement — the proxy and a
+  real runner together — is still open, because creating a scoped runner
+  applies the host nftables policy and needs root (see `docs/roadmap.md`).
 - Date: 2026-11-17
 - Related: ADR-0002 (host-only data and vault identity), ADR-0010 (scoped
   connectivity profile), ADR-0012 (scoped network enforcement), ADR-0008

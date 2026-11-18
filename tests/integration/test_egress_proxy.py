@@ -121,37 +121,41 @@ def test_the_proxy_allows_the_scope_and_refuses_everything_else(
     engagement_network = f"haibox-{engagement_id}-net"
     egress_network = f"{engagement_network}-egress"
 
+    # Everything created here is removed in the finally block, including
+    # when the setup itself fails half way through.
+    #
     # The engagement network is the internal one the runner sits on.  The
     # test uses the ``isolated`` label because the scoped profile also
     # requires the host nftables policy, which needs root; the policy is
     # applied when a scoped runner is created, not when the proxy is built.
-    runtime.network_create(engagement_network, engagement_id, "isolated")
-    runtime.egress_network_create(egress_network, engagement_id)
-    gateway = runtime.network_inspect(egress_network).gateway
-    assert gateway, "the egress segment has no gateway address"
-
-    # The scope authorises the host bridge address on the test port only.
-    scope_file = tmp_path / "scope.json"
-    scope_file.write_text(
-        scope_to_json(Scope(allowed=[gateway], allowed_ports=[host_server])),
-        encoding="utf-8",
-    )
-    scope_file.chmod(0o644)
-
-    import haibox
-
-    spec = EgressProxySpec(
-        engagement_id=engagement_id,
-        network=engagement_network,
-        egress_network=egress_network,
-        scope_file=scope_file,
-        package_root=Path(haibox.__file__).resolve().parent,
-        uid=65534,
-        gid=65534,
-    )
-    runtime.create_egress_proxy(spec)
-    runtime.start_container(spec.name)
     try:
+        runtime.network_create(engagement_network, engagement_id, "isolated")
+        runtime.egress_network_create(egress_network, engagement_id)
+        gateway = runtime.network_inspect(egress_network).gateway
+        assert gateway, "the egress segment has no gateway address"
+
+        # The scope authorises the host bridge address on the test port only.
+        scope_file = tmp_path / "scope.json"
+        scope_file.write_text(
+            scope_to_json(Scope(allowed=[gateway], allowed_ports=[host_server])),
+            encoding="utf-8",
+        )
+        scope_file.chmod(0o644)
+
+        import haibox
+
+        spec = EgressProxySpec(
+            engagement_id=engagement_id,
+            network=engagement_network,
+            egress_network=egress_network,
+            scope_file=scope_file,
+            package_root=Path(haibox.__file__).resolve().parent,
+            uid=65534,
+            gid=65534,
+        )
+        runtime.create_egress_proxy(spec)
+        runtime.start_container(spec.name)
+
         # Give the proxy a moment to bind its port.
         for _ in range(20):
             probe = _client(
@@ -200,6 +204,9 @@ def test_the_proxy_allows_the_scope_and_refuses_everything_else(
         assert direct[0] != 0
         assert direct[1] != "200"
     finally:
-        runtime.remove_container(spec.name, force=True)
-        runtime.network_remove(engagement_network, network_profile="isolated")
-        runtime.egress_network_remove(egress_network, engagement_id)
+        if runtime.inspect_container_optional(f"haibox-egress-{engagement_id}") is not None:
+            runtime.remove_container(f"haibox-egress-{engagement_id}", force=True)
+        if runtime.network_exists(engagement_network):
+            runtime.network_remove(engagement_network, network_profile="isolated")
+        if runtime.network_exists(egress_network):
+            runtime.egress_network_remove(egress_network, engagement_id)

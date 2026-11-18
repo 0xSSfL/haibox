@@ -103,3 +103,29 @@ def test_the_sink_mirror_carries_the_redacted_payload(tmp_path: Path) -> None:
     log.append("secret.set", data={"name": "token", "password": "s3cr3t"})
     entry = json.loads(sink.audit_file("platform").read_text(encoding="utf-8").splitlines()[0])
     assert "s3cr3t" not in json.dumps(entry)
+
+
+def test_the_engagement_lifecycle_events_reach_the_sink(tmp_path: Path) -> None:
+    """The lifecycle events are written through the sink-aware chain writer."""
+
+    from haibox.engagement import EngagementManager
+    from haibox.models import Scope
+    from haibox.paths import Paths
+
+    sink = _sink(tmp_path)
+    paths = Paths(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
+    paths.ensure()
+    manager = EngagementManager(paths, sink=sink)
+    manager.create("demo", scope=Scope(allowed=["10.10.20.5"]), uid=1000, gid=1000)
+
+    copied = sink.audit_file("demo")
+    assert copied.exists()
+    entries = [json.loads(line) for line in copied.read_text(encoding="utf-8").splitlines()]
+    assert any(entry.get("event") == "engagement.created" for entry in entries)
+
+    platform = sink.audit_file("platform")
+    assert platform.exists()
+    platform_entries = [
+        json.loads(line) for line in platform.read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(entry.get("event") == "engagement.created" for entry in platform_entries)

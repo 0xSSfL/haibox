@@ -114,6 +114,17 @@ class FakeRuntime:
         del self.networks[name]
         self.network_profiles.pop(name, None)
 
+    def ensure_network(
+        self,
+        name: str,
+        engagement_id: str,
+        network_profile: NetworkProfile | None = None,
+    ) -> None:
+        self._record("ensure_network", name, engagement_id, network_profile)
+        if name == "none":
+            return
+        self.network_create(name, engagement_id, network_profile)
+
     def network_connect(self, container: str, network: str) -> None:
         self._record("network_connect", container, network)
         if container not in self.containers:
