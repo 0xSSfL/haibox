@@ -377,7 +377,7 @@ this as the remaining M1 blocker.
 | Build | Passed; `core`, `network-security`, `web-security`, `ad-security`, `osint`, `full` |
 | `image verify` | Passed for all six images (18 / 12 / 15 / 5 / 6 / 31 tools as uid/gid 65534) |
 | Trivy HIGH/CRITICAL | **FAILED (open)** — 0 CRITICAL in every image; the HIGH residue is Debian dependency debt, and none of the remaining advisories has a fix in the pinned trixie-security snapshot |
-| Trivy language-package findings | 0 in every image (Go binaries and the `dirsearch` Rust tree) |
+| Trivy language-package findings (HIGH/CRITICAL) | 0 in every image (Go binaries and the `dirsearch` Rust tree) |
 | Suppressed findings | 25 secret findings removed in each of the three images that carry a scoped ignore file (Web Security, OSINT, Full); **0 vulnerability findings removed** |
 
 This rebuild removes the last CRITICAL findings from the catalog. Two Debian
@@ -385,12 +385,11 @@ packages carried every CRITICAL, and each was reachable only through one
 package chain:
 
 - `liblmdb0` (CVE-2019-16224, CVE-2019-16225, CVE-2019-16227 CRITICAL, plus
-  CVE-2019-16226, CVE-2019-16228, and CVE-2026-22185 HIGH) was pulled by
+  CVE-2019-16226 and CVE-2019-16228 HIGH) was pulled by
   `knot-dnsutils` through `libknot15` and by `samba-common-bin` through
   `samba-libs` → `libldb2`. The Debian security tracker lists the five 2019
   LMDB advisories as `open` for trixie **and** for sid and forky: upstream
-  LMDB has not shipped a fix, so no snapshot can remove them. The sixth,
-  CVE-2026-22185 (HIGH), is fixed in sid and forky only (`0.9.35-1`).
+  LMDB has not shipped a fix, so no snapshot can remove them.
 - `libxml2` (CVE-2026-6653 CRITICAL, plus seven HIGH) was pulled by
   `smbclient` through `libarchive13t64`. Its fix exists only in sid and forky
   (`2.14.5+dfsg`, `2.15.4+dfsg`), never in trixie.
@@ -433,15 +432,14 @@ the difference between them is the image and not the feed.
 
 The gate remains red. Every remaining HIGH finding is a Debian OS package
 whose advisory is still `open` in the trixie-security snapshot the catalog
-pins. Per image, 22 or 23 of the 41–43 distinct advisories are fixed in sid
-or forky — releases the catalog does not build from — and the remaining 19
-or 20 have no fix in any Debian release. The two advisories that did have a
-trixie fix (`apt` CVE-2026-109518 and `zlib` CVE-2026-85091, both in the base
-layer) were picked up by this rebuild, and the 2026-11-17 snapshot carries the
-same package versions as 2026-11-08, so no newer trixie snapshot removes
-more. The base layer is the bulk of the residue: the `debian:13-slim` digest
-carried 49 HIGH findings in the 2026-11-09 scan, and only the `apt` and
-`zlib` advisories above were ever fixable inside trixie.
+pins. Per image, 41–43 distinct advisories remain: 24 or 25 of them have a fix
+in sid or forky only — releases the catalog does not build from — and the
+remaining 17 or 18 have no fix recorded in any Debian release. The 2026-11-17
+snapshot carries the same package versions as 2026-11-08, so no newer trixie
+snapshot removes more. The base layer is the bulk of the residue: the
+`debian:13-slim` digest carried 49 HIGH findings in the 2026-11-09 scan, of
+which only `apt` CVE-2026-109518 and `zlib` CVE-2026-85091 had a fix inside
+trixie, and the images' own package upgrade already carried both fixes.
 
 The scan gate was not made green by suppression, by `--ignore-unfixed`, or by
 a global ignore; it stays red until upstream ships the fixes or the base
@@ -470,10 +468,11 @@ pinned tools.
 | Scoped secret suppressions | 0 | 0 | 25 removed (0 remaining) | 0 | 25 removed (0 remaining) | 25 removed (0 remaining) |
 | Gate status | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) | Open (Debian debt) |
 
-No catalog image carries a CRITICAL finding any more, and no language-package
-finding survives. Every remaining HIGH finding is a Debian OS package with no
-fix in the trixie-security snapshot the catalog pins, so every gate status
-stays open on dependency debt alone.
+No catalog image carries a CRITICAL finding any more, and Trivy reports no
+language-package finding at HIGH/CRITICAL in any image. Every remaining HIGH
+finding is a Debian OS package whose advisory is open in the trixie-security
+snapshot the catalog pins, so every gate status stays open on dependency debt
+alone.
 
 The previous matrix (2026-11-09) is kept below for history.
 

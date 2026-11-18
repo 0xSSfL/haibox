@@ -91,9 +91,9 @@ The remaining HIGH findings are all Debian OS packages in the shared base
 `libpcap0.8t64`, `libacl1`, `libkrb5-3` and the rest of the Kerberos stack),
 which every catalog image inherits, plus the packages each variant adds. The
 Debian security tracker lists each of them as open in the trixie-security
-snapshot the catalog pins: 22 or 23 of the 41–43 distinct advisories per
+snapshot the catalog pins: 24 or 25 of the 41–43 distinct advisories per
 image are fixed only in sid or forky, which the catalog does not build from,
-and the remaining 19 or 20 have no fix in any Debian release. The pinned
+and the remaining 17 or 18 have no fix recorded in any Debian release. The pinned
 `debian:13-slim` base alone carried 49 HIGH findings in the 2026-11-09 scan,
 and only two of them (`apt` CVE-2026-109518 and `zlib` CVE-2026-85091) had a
 trixie fix; this rebuild picked both up. Per-image counts
