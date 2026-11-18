@@ -499,23 +499,31 @@ def test_workspace_log_directory_is_private(
     assert log_dir.stat().st_mode & 0o777 == 0o700
 
 
-def test_a_transcript_name_is_reserved_exclusively(tmp_path: Path) -> None:
-    """A runner that plants a file at the predicted name must lose the race."""
+def test_a_planted_transcript_name_is_a_detected_collision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runner that plants a link at the predicted name must not be followed."""
 
+    planted = "run-20240101T000000Z-abcd.log"
+    fresh = "run-20240101T000001Z-beef.log"
+    # The generator returns the planted name twice, so the retry has to notice
+    # the collision rather than assume a random name cannot be predicted.
+    names = iter([planted, planted, fresh])
+    monkeypatch.setattr(
+        "haibox.transcript.transcript_name", lambda prefix="session": next(names)
+    )
     directory = tmp_path / "logs"
     directory.mkdir()
+    (directory / planted).symlink_to("/etc/passwd")
     dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        first = reserve_name(dir_fd, "run")
-        second = reserve_name(dir_fd, "run")
-        assert first != second
-        planted = transcript_name("run")
-        (directory / planted).symlink_to("/etc/passwd")
-        third = reserve_name(dir_fd, "run")
-        assert third not in {first, second, planted}
-        assert not (directory / third).is_symlink()
+        assert reserve_name(dir_fd, "run") == fresh
     finally:
         os.close(dir_fd)
+    # The planted entry is untouched and the claimed name is a real file.
+    assert (directory / planted).is_symlink()
+    assert not (directory / fresh).is_symlink()
+    assert (directory / fresh).stat().st_size == 0
 
 
 def test_purge_sweeps_the_pre_reservation_name_shape(tmp_path: Path) -> None:
