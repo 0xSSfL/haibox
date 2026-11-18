@@ -186,9 +186,21 @@ scans are recorded. See [`image-catalog.md`](image-catalog.md).
   Sources that are symlinks (or contain symlinked components) are rejected.
   Copying uses a temporary file and `os.replace`, so the stored hash describes
   the stored bytes.
-- **Secrets** (`secrets.py`): a mode-0600 JSON file. Plaintext at rest; the
-  MVP relies on host filesystem permissions and does not claim protection
-  against a compromised operator account.
+- **Secrets** (`secrets.py`): a mode-0600 JSON file. Plaintext at rest.
+  Without a vault identity the file is owned by the operator account and the
+  MVP does not claim protection against a compromised operator account. With a
+  configured vault identity the store lives in the vault and is owned by that
+  identity (ADR-0013).
+- **Vault** (`vault.py`): the `haibox-vault` identity that owns the secret
+  stores and the audit chains. The identity is a numeric uid/gid, not a system
+  account: HAIBOX does not manage host users. When it is configured, the
+  secret store and the audit chains move out of the engagement directory, and
+  every read and write checks that the identity owns them and that nothing is
+  reachable by group or other. A mis-provisioned vault fails closed.
+- **Off-VM sink** (`sink.py`): an append-only copy of the audit chains and the
+  evidence artifacts on another host or volume. Audit entries are appended,
+  evidence is copied read-only, an existing entry is never overwritten, and a
+  failed copy fails the command that triggered it (ADR-0013).
 - **VPN profiles** (`vpn.py`): `<data_dir>/vpn/<name>/` with `profile.yaml`
   metadata and `vpn.conf`, both mode 0600, inside a mode-0700 directory.
   Symlinks, oversized files, and hook/script directives are rejected. The
@@ -317,11 +329,18 @@ While the runtime exists, these invariants hold:
 - **Docker is root-equivalent.** The operator in the `docker` group can control
   the daemon. On Fedora the host is therefore inside the trust boundary. The
   optional VM or a dedicated server is the mitigation for hostile targets.
-- **Secrets are plaintext** and share the operator identity.
-- **Audit is tamper-evident, not tamper-proof.**
+- **Secrets are plaintext.** A configured vault identity separates them from
+  the operator account (ADR-0013), but the bytes are still cleartext.
+- **Audit is tamper-evident, not tamper-proof.** The off-VM sink makes a
+  rewrite of the local chain detectable, not impossible.
 - **No image signing or SBOM.** Build pins and labels exist; provenance does
   not.
-- **No disk quota** on the workspace.
+- **The workspace quota is a daemon cap plus a host-side bound.** Docker's
+  `--storage-opt size=` caps the container's writable layer, and HAIBOX
+  refuses to start a runner whose workspace is already over the quota and
+  reports the usage in `container stats`. Between two samples a runner can
+  still fill the workspace; a filesystem project quota (XFS) is the real
+  answer and needs a dedicated volume and root.
 - **No AI broker.** It remains deferred until a restricted broker exists.
 - **VPN routing is not implemented.** Host-only profile storage and a separate
   gateway lifecycle exist, but the gateway image is not built and runner

@@ -67,6 +67,7 @@ class EngagementManager:
         vpn_provider: str = "local",
         notes: str = "",
         healthcheck: Healthcheck | None = None,
+        workspace_quota: str | None = None,
         set_current: bool = True,
     ) -> Engagement:
         self.paths.ensure()
@@ -83,6 +84,11 @@ class EngagementManager:
             cpus=profile.resources.cpus if cpus is None else cpus,
             memory=profile.resources.memory if memory is None else memory,
             pids_limit=profile.resources.pids_limit if pids_limit is None else pids_limit,
+            workspace_quota=(
+                profile.resources.workspace_quota
+                if workspace_quota is None
+                else workspace_quota
+            ),
         )
         runtime_uid = os.getuid() if uid is None else uid
         runtime_gid = os.getgid() if gid is None else gid
@@ -123,6 +129,7 @@ class EngagementManager:
                 capabilities=profile.capabilities,
                 environment=environment,
                 healthcheck=healthcheck if healthcheck is not None else profile.healthcheck,
+                workspace_quota=resources.workspace_quota,
             ),
             vpn_provider=vpn_provider,
             notes=notes,
@@ -307,7 +314,7 @@ class EngagementManager:
                 "engagement is active; archive it first or pass --force to destroy it"
             )
         root = self.paths.engagement_dir(engagement_id)
-        AuditLog(self.paths.logs_dir / "audit.jsonl").append(
+        AuditLog(self.paths.platform_audit_file()).append(
             "engagement.destroyed",
             engagement=engagement_id,
             data={"name": engagement.name, "forced": force},
@@ -320,6 +327,6 @@ class EngagementManager:
         AuditLog(self.paths.engagement_audit_file(engagement_id)).append(
             event, engagement=engagement_id, data=data
         )
-        AuditLog(self.paths.logs_dir / "audit.jsonl").append(
+        AuditLog(self.paths.platform_audit_file()).append(
             event, engagement=engagement_id, data=data
         )

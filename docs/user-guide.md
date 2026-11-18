@@ -234,7 +234,7 @@ disabling it.
 
 | Command | Purpose |
 |---|---|
-| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`. |
+| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`, `--workspace-quota` (for example `2g`). |
 | `list` | List engagements with status and profile. |
 | `show [ID] [--json]` | Show one engagement. |
 | `use ID` | Set the current engagement. |
@@ -255,7 +255,7 @@ disabling it.
 | `rm [ID] [--force] [--yes]` | Remove the runner. |
 | `ps [--all/--running]` | List HAIBOX-managed containers with their health state. |
 | `inspect [ID]` | Print container info as JSON. |
-| `stats [ID]` | One read-only `docker stats` sample plus uptime. |
+| `stats [ID]` | One read-only `docker stats` sample plus uptime, the workspace usage, and the workspace quota. |
 | `logs [ID] [-n N]` | Show container logs. |
 
 ### 7.4 `image`
@@ -303,7 +303,53 @@ disabling it.
 | `verify [--engagement ID]` | Verify the hash chain. |
 | `tail [-n N] [--engagement ID]` | Print recent entries. |
 
-### 7.9 `vpn`
+#### The off-VM sink
+
+`sink.path` points at a directory on another host or another volume (a
+network share, a removable disk, a second machine). Audit entries are
+appended to the sink copy of the chain and evidence artifacts are copied into
+it read-only:
+
+```yaml
+sink:
+  enabled: true
+  path: /mnt/evidence-sink
+```
+
+Nothing in the sink is ever rewritten or removed, and a second copy of an
+evidence id is refused. The local chain stays authoritative; when the sink is
+configured and the copy fails, the command reports the failure instead of
+pretending the data left the workstation.
+
+### 7.9 `vault`
+
+The `haibox-vault` identity owns the secret stores and the audit chains, so
+the files are not owned by the account a runner uses. The identity is a
+numeric uid/gid, not a system account: HAIBOX does not manage host users.
+
+| Command | Purpose |
+|---|---|
+| `status [--json]` | Report the vault path, the identity, the owner, the mode, and what still keeps the vault from being usable. |
+| `init` | Create the vault layout (mode 0700) and hand it to the identity. As a non-root user the command prints the `chown` an administrator has to run. |
+| `migrate [--engagement ID]` | Move the legacy secret store and audit chains into the vault. Every file is copied, verified byte for byte, and only then removed. |
+
+With no identity configured the layout is unchanged and `vault status` reports
+the vault as unprovisioned. With an identity configured the store and the
+chains move out of the engagement directory, and every read and write checks
+the ownership and the mode — a mis-provisioned vault **fails closed** instead
+of silently falling back to operator-owned state.
+
+Configure the identity in the configuration file:
+
+```yaml
+vault:
+  uid: 65532
+  gid: 65532
+  name: haibox-vault
+  path: /var/lib/haibox-vault
+```
+
+### 7.10 `vpn`
 
 | Command | Purpose |
 |---|---|
@@ -316,7 +362,7 @@ disabling it.
 The VPN gateway image is not built in M1. `vpn up` fails cleanly; transparent
 routing and the kill switch are not implemented.
 
-### 7.10 `gui`
+### 7.11 `gui`
 
 | Command | Purpose |
 |---|---|

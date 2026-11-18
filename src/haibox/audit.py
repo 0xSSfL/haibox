@@ -19,11 +19,15 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from haibox.errors import AuditError
+from haibox.errors import AuditError, SinkError
 from haibox.utils.redact import redact
 from haibox.utils.time import iso_now
+
+if TYPE_CHECKING:  # pragma: no cover - import cycle guard
+    from haibox.sink import Sink
+    from haibox.vault import Vault
 
 GENESIS_HASH = "0" * 64
 
@@ -47,9 +51,19 @@ class AuditVerification:
 
 
 class AuditLog:
-    def __init__(self, path: Path, actor: str | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        actor: str | None = None,
+        vault: Vault | None = None,
+        sink: Sink | None = None,
+        chain: str = "platform",
+    ) -> None:
         self.path = path
         self.actor = actor or getpass.getuser()
+        self.vault = vault
+        self.sink = sink
+        self.chain = chain
 
     def _ensure_parent(self) -> None:
         if self.path.parent.is_symlink():
@@ -59,6 +73,24 @@ class AuditLog:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with contextlib.suppress(OSError):
             self.path.parent.chmod(0o700)
+
+    def _ship(self, payload: dict[str, Any]) -> None:
+        """Copy the entry into the off-VM sink, failing closed.
+
+        The local chain stays authoritative.  When the sink is configured and
+        the copy fails, the command reports it: the operator must know that
+        the entry did not leave the workstation.
+        """
+
+        if self.sink is None or not self.sink.configured:
+            return
+        try:
+            self.sink.append_audit(payload, chain=self.chain)
+        except SinkError as exc:
+            raise AuditError(
+                f"the audit entry was written to {self.path} but the off-VM sink copy "
+                f"failed: {exc}"
+            ) from exc
 
     def _last_entry(self, handle: Any) -> dict[str, Any] | None:
         handle.seek(0)
@@ -84,6 +116,8 @@ class AuditLog:
         if not event.strip():
             raise AuditError("audit event name must not be empty")
         self._ensure_parent()
+        if self.vault is not None:
+            self.vault.require_access(self.path)
         flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
@@ -117,6 +151,7 @@ class AuditLog:
                     os.fsync(handle.fileno())
                 with contextlib.suppress(OSError):
                     self.path.chmod(0o600)
+                self._ship(payload)
                 return payload
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
@@ -190,4 +225,4 @@ def audit_platform(
 ) -> dict[str, Any]:
     """Append to the platform-wide audit log."""
 
-    return AuditLog(paths.logs_dir / "audit.jsonl").append(event, data=data)
+    return AuditLog(paths.platform_audit_file()).append(event, data=data)

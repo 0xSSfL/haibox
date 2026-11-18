@@ -85,6 +85,7 @@ class ResourceLimits(StrictModel):
     cpus: float = 2.0
     memory: str = "4g"
     pids_limit: int = 512
+    workspace_quota: str = ""
 
     @field_validator("cpus")
     @classmethod
@@ -106,6 +107,14 @@ class ResourceLimits(StrictModel):
     def _valid_pids(cls, value: int) -> int:
         if not 16 <= value <= 4096:
             raise ValueError("pids_limit must be between 16 and 4096")
+        return value
+
+    @field_validator("workspace_quota")
+    @classmethod
+    def _valid_workspace_quota(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value and not re.fullmatch(r"[1-9][0-9]*[bkmg]?", value):
+            raise ValueError("workspace_quota must look like '512m', '2g', or '1073741824'")
         return value
 
 
@@ -173,6 +182,15 @@ class RuntimeSettings(StrictModel):
     capabilities: list[str] = Field(default_factory=list)
     environment: dict[str, str] = Field(default_factory=dict)
     healthcheck: Healthcheck | None = None
+    workspace_quota: str = ""
+
+    @field_validator("workspace_quota")
+    @classmethod
+    def _valid_workspace_quota(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value and not re.fullmatch(r"[1-9][0-9]*[bkmg]?", value):
+            raise ValueError("workspace_quota must look like '512m', '2g', or '1073741824'")
+        return value
 
     @field_validator("container_name")
     @classmethod
@@ -519,6 +537,64 @@ class AuditSettings(StrictModel):
     hash_chain: bool = True
 
 
+class VaultSettings(StrictModel):
+    """The `haibox-vault` identity that owns secrets and audit state.
+
+    HAIBOX does not manage host accounts, so the identity is a numeric
+    owner (uid/gid) that the operator provisions once.  A uid of 0 means the
+    vault is not configured: the operator account keeps ownership and the
+    status command reports the vault as unprovisioned.
+    """
+
+    uid: int = 0
+    gid: int = 0
+    name: str = "haibox-vault"
+    path: str = ""
+
+    @field_validator("uid")
+    @classmethod
+    def _valid_uid(cls, value: int) -> int:
+        if value != 0 and not 1 <= value <= 0xFFFFFFFE:
+            raise ValueError("vault uid must be 0 (unconfigured) or a real user id")
+        return value
+
+    @field_validator("gid")
+    @classmethod
+    def _valid_gid(cls, value: int) -> int:
+        if value != 0 and not 1 <= value <= 0xFFFFFFFE:
+            raise ValueError("vault gid must be 0 (unconfigured) or a real group id")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        value = value.strip()
+        if value and not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", value):
+            raise ValueError("invalid vault identity name")
+        return value
+
+
+class SinkSettings(StrictModel):
+    """Off-VM append-only sink for audit and evidence copies.
+
+    The sink is a directory on another host or another volume (a network
+    share, a removable disk, a second machine).  Audit entries are appended
+    to it and evidence artifacts are copied into it; nothing in the sink is
+    ever rewritten or removed.
+    """
+
+    path: str = ""
+    enabled: bool = False
+
+    @field_validator("path")
+    @classmethod
+    def _valid_path(cls, value: str) -> str:
+        value = value.strip()
+        if value and not value.startswith("/"):
+            raise ValueError("sink path must be an absolute path")
+        return value
+
+
 NetworkProfile = Literal["isolated", "scoped"]
 
 
@@ -540,3 +616,5 @@ class HAIBOXConfig(StrictModel):
     network: NetworkSettings = Field(default_factory=NetworkSettings)
     defaults: DefaultSettings = Field(default_factory=DefaultSettings)
     audit: AuditSettings = Field(default_factory=AuditSettings)
+    vault: VaultSettings = Field(default_factory=VaultSettings)
+    sink: SinkSettings = Field(default_factory=SinkSettings)

@@ -23,7 +23,43 @@ _NAME_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
 _NETWORK_RE = re.compile(r"^(haibox-[a-z0-9][a-z0-9-]{0,61}|none)$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MEMORY_RE = re.compile(r"^[1-9][0-9]*[bkmg]?$", re.IGNORECASE)
+_QUOTA_RE = re.compile(r"^[1-9][0-9]*[bkmg]?$", re.IGNORECASE)
 _IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@:+-]*$")
+
+_QUOTA_MULTIPLIERS = {"b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
+
+
+def quota_bytes(value: str) -> int:
+    """Parse a Docker-style size (``512m``, ``2g``, ``1073741824``)."""
+
+    text = value.strip().lower()
+    if not text:
+        raise ValidationError("quota must not be empty")
+    unit = text[-1] if not text[-1].isdigit() else ""
+    number = text[:-1] if unit else text
+    try:
+        amount = int(number)
+    except ValueError as exc:
+        raise ValidationError(f"invalid quota: {value!r}") from exc
+    return amount * _QUOTA_MULTIPLIERS.get(unit, 1)
+
+
+def workspace_usage(path: Path) -> int:
+    """Bytes the workspace tree occupies on disk.
+
+    The block count is used instead of the file size so that sparse files and
+    hard links are counted the way the filesystem accounts for them.
+    """
+
+    total = 0
+    for entry in path.rglob("*"):
+        try:
+            stat = entry.stat()
+        except OSError:
+            continue
+        if not entry.is_symlink():
+            total += stat.st_blocks * 512
+    return total
 
 
 @dataclass(frozen=True)
@@ -43,6 +79,7 @@ class ContainerSpec:
     labels: dict[str, str] = field(default_factory=dict)
     network_profile: NetworkMode = "isolated"
     healthcheck: Healthcheck | None = None
+    workspace_quota: str = ""
     hostname: str = ""
     sleep_command: tuple[str, ...] = ("/bin/sh", "-c", "exec sleep infinity")
 
@@ -76,6 +113,18 @@ class ContainerSpec:
                 raise ValidationError("healthcheck command must not be empty")
             if self.healthcheck.command.startswith("-"):
                 raise ValidationError("healthcheck command must not start with '-'")
+        if self.workspace_quota:
+            if not _QUOTA_RE.fullmatch(self.workspace_quota):
+                raise ValidationError(
+                    "workspace quota must look like '512m', '2g', or '1073741824'"
+                )
+            quota = quota_bytes(self.workspace_quota)
+            used = workspace_usage(self.workspace)
+            if used > quota:
+                raise ValidationError(
+                    f"the workspace uses {used} bytes, which is over the "
+                    f"{quota} byte quota"
+                )
         if self.labels.get("haibox.managed") != "true":
             raise ValidationError("container must carry the haibox.managed=true label")
         if not self.workspace.is_absolute() or not self.scope_file.is_absolute():
@@ -117,6 +166,7 @@ class ContainerSpec:
             labels=labels_for(engagement.id, engagement.profile, engagement.image),
             network_profile=runtime.network_mode,
             healthcheck=runtime.healthcheck,
+            workspace_quota=runtime.workspace_quota,
         )
 
     def to_create_args(self) -> list[str]:
@@ -167,6 +217,11 @@ class ContainerSpec:
         ]
         for capability in self.capabilities:
             args.extend(["--cap-add", capability])
+        if self.workspace_quota:
+            # Docker caps the container's writable layer with the storage
+            # option.  The workspace itself is a bind mount, so the bound on
+            # it is enforced by the host side; see docs/architecture.md.
+            args.extend(["--storage-opt", f"size={self.workspace_quota}"])
         if self.healthcheck is not None:
             # Docker runs this with /bin/sh -c inside the runner.  The value is
             # one argv element, so the host never shells out to build it.
@@ -216,6 +271,7 @@ class ContainerSpec:
             "memory": self.memory,
             "pids_limit": self.pids_limit,
             "capabilities": self.capabilities,
+            "workspace_quota": self.workspace_quota,
             "environment_keys": sorted(self.environment),
             "labels": self.labels,
             "read_only": True,

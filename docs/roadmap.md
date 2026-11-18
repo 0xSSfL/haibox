@@ -184,20 +184,54 @@ hardens trusted storage.
       under `unshare -rn nft -f` and pass read-back verification, and the
       host-bound block was demonstrated at packet level inside `unshare -rmn`.
       Neither touches a Docker network.
-- [ ] provide controlled external egress for the `scoped` profile.
-      A runner on a `scoped` network cannot reach an authorized external target
-      either, because the plan above removes the route. TPROXY into a gateway is
-      the most promising direction; it is not designed or implemented.
-- [ ] add negative integration tests proving a runner cannot bypass scope even
+- [~] provide controlled external egress for the `scoped` profile.
+      *Designed and partially implemented (2026-11-17, ADR-0013):* TPROXY cannot
+      work — ADR-0012 proved the runner's packet to an external address never
+      leaves the bridge, and the runner may not add a route because all
+      capabilities are dropped. The direction is a **scope-enforcing proxy**: the
+      runner keeps no route and no capability, gains `HTTP_PROXY`/`HTTPS_PROXY`
+      with an empty `NO_PROXY`, and the proxy refuses every destination the
+      scope does not authorise (same `ScopeMatcher`, exclusions win) plus the
+      loopback, link-local, and metadata ranges whatever the scope says. The
+      decision logic is implemented in `haibox.egress` and unit-tested
+      (allow, deny, exclusion precedence, blocked ranges, and a live relay).
+      **Still open:** the image that carries the proxy, its container lifecycle
+      (attachment to the engagement segment and to an egress segment), and the
+      end-to-end proof against a real Docker endpoint.
+- [~] add negative integration tests proving a runner cannot bypass scope even
       when a tool ignores the scope file.
-      These need a root-capable Docker host: the policy loads only as root, and
-      every recorded result so far comes from a private user/network namespace
-      (`unshare`) or from a scripted runner, not from Docker. The same tests must
-      also prove Docker's own `FORWARD`/`MASQUERADE` rules cannot accept traffic
-      that `inet haibox-<id>` drops.
-- [ ] create a separate `haibox-vault` identity for secrets and audit (ADR-0002);
-- [ ] add an append-only off-VM audit/evidence sink;
-- [ ] add workspace disk quotas (XFS project quotas or Docker storage-opt).
+      *Added (2026-11-17):* `tests/integration/test_scope_enforcement.py` loads
+      the generated scoped ruleset into a **real kernel** in a private
+      user/network namespace (`unshare -rn nft -f`) and verifies the read-back
+      against the policy that produced it — that runs here and passes. The
+      Docker-level negatives (a runner that ignores the scope file cannot reach
+      an unauthorised address; the runner has no default route) are written and
+      **skip on a host that cannot apply nftables**, because the policy loads
+      only as root. They have not run against a real Docker endpoint yet, and
+      Docker's own `FORWARD`/`MASQUERADE` rules are still not proven unable to
+      accept what the engagement table drops.
+- [x] create a separate `haibox-vault` identity for secrets and audit (ADR-0002,
+      ADR-0013);
+      *Implemented:* the identity is a numeric uid/gid, because HAIBOX does not
+      manage host accounts and creating one needs root. `haibox vault
+      status|init|migrate` provisions it, reports what is missing, and moves the
+      legacy secrets and audit chains into the vault after a byte-for-byte
+      verification. With the identity configured the store and the chains live
+      outside the engagement directory, and every read and write checks the
+      ownership and the mode; a mis-provisioned vault fails closed.
+- [x] add an append-only off-VM audit/evidence sink;
+      *Implemented:* `sink.path` points at another host or volume. Audit entries
+      are appended to the sink copy of the chain, evidence artifacts are copied
+      read-only, an existing entry is never overwritten, and a failed copy
+      fails the command that triggered it. The sink copy is the same hash
+      chain, so it verifies on its own.
+- [~] add workspace disk quotas (XFS project quotas or Docker storage-opt).
+      *Partially implemented:* Docker's `--storage-opt size=` caps the
+      container's writable layer and is read back and verified after creation;
+      HAIBOX refuses a runner whose workspace is already over the quota and
+      reports the usage in `container stats`. The workspace is a bind mount, so
+      the daemon cannot bound it and a filesystem project quota (XFS, on a
+      dedicated volume, needs root) is still open.
 
 **Exit criteria:** the threat-model checklist passes with enforcement enabled;
 a runner cannot reach an out-of-scope address even when the tool ignores the

@@ -14,6 +14,8 @@ from haibox.models import HAIBOXConfig
 from haibox.paths import Paths
 from haibox.runtime.base import ContainerRuntime
 from haibox.runtime.docker_cli import DockerCli
+from haibox.sink import Sink
+from haibox.vault import Vault
 
 RuntimeFactory = Callable[
     [HAIBOXConfig, Callable[[list[str]], None]], ContainerRuntime
@@ -32,6 +34,8 @@ class AppContext:
     debug: bool = False
     console: Console = field(default_factory=Console)
     runtime_factory: RuntimeFactory | None = None
+    vault: Vault | None = None
+    sink: Sink | None = None
     _runtime: ContainerRuntime | None = None
 
     def audit(
@@ -41,13 +45,26 @@ class AppContext:
         engagement: str | None = None,
         data: dict[str, Any] | None = None,
     ) -> None:
-        AuditLog(self.paths.logs_dir / "audit.jsonl").append(
-            event, engagement=engagement, data=data
-        )
+        self.audit_log(engagement).append(event, engagement=engagement, data=data)
         if engagement:
-            AuditLog(self.paths.engagement_audit_file(engagement)).append(
+            self.audit_log(engagement, chain=engagement).append(
                 event, engagement=engagement, data=data
             )
+
+    def audit_log(self, engagement: str | None = None, *, chain: str = "platform") -> AuditLog:
+        """The audit chain of an engagement or of the platform."""
+
+        path = (
+            self.paths.engagement_audit_file(engagement)
+            if engagement
+            else self.paths.platform_audit_file()
+        )
+        return AuditLog(
+            path,
+            vault=self.vault,
+            sink=self.sink,
+            chain=chain,
+        )
 
     def _record_docker_command(self, args: list[str]) -> None:
         self.audit("docker.command", data={"command": args})

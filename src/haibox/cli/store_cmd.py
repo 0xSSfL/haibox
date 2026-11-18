@@ -42,7 +42,7 @@ def evidence_add(
 
     obj = get_context(ctx)
     resolved = _engagement_id(obj, engagement_id)
-    store = EvidenceStore(obj.paths.evidence_dir(resolved))
+    store = EvidenceStore(obj.paths.evidence_dir(resolved), sink=obj.sink, engagement=resolved)
     entry = store.add(source, note=note, tags=tag or [])
     obj.audit(
         "evidence.added",
@@ -89,7 +89,7 @@ def evidence_list(
 
     obj = get_context(ctx)
     resolved = _engagement_id(obj, engagement_id)
-    store = EvidenceStore(obj.paths.evidence_dir(resolved))
+    store = EvidenceStore(obj.paths.evidence_dir(resolved), sink=obj.sink, engagement=resolved)
     _print_evidence(store.search(tags=tag), resolved)
 
 
@@ -114,7 +114,7 @@ def evidence_search(
 
     obj = get_context(ctx)
     resolved = _engagement_id(obj, engagement_id)
-    store = EvidenceStore(obj.paths.evidence_dir(resolved))
+    store = EvidenceStore(obj.paths.evidence_dir(resolved), sink=obj.sink, engagement=resolved)
     entries = store.search(query, tags=tag, contents=contents, max_bytes=max_bytes)
     obj.audit(
         "evidence.searched",
@@ -191,7 +191,7 @@ def secret_set(
     obj = get_context(ctx)
     resolved = _engagement_id(obj, engagement_id)
     value = typer.prompt("Secret value", hide_input=True, confirmation_prompt=True)
-    SecretStore(obj.paths.secrets_file(resolved)).set(name, value)
+    SecretStore(obj.paths.secrets_file(resolved), vault=obj.vault).set(name, value)
     obj.audit("secret.set", engagement=resolved, data={"name": name})
     console.print(f"Stored secret [bold]{name}[/bold]")
 
@@ -207,7 +207,7 @@ def secret_list(
 
     obj = get_context(ctx)
     resolved = _engagement_id(obj, engagement_id)
-    entries = SecretStore(obj.paths.secrets_file(resolved)).list()
+    entries = SecretStore(obj.paths.secrets_file(resolved), vault=obj.vault).list()
     if not entries:
         console.print("No secrets.")
         return
@@ -235,16 +235,22 @@ def secret_remove(
     resolved = _engagement_id(obj, engagement_id)
     if not yes:
         typer.confirm(f"Remove secret {name!r}?", abort=True)
-    SecretStore(obj.paths.secrets_file(resolved)).remove(name)
+    SecretStore(obj.paths.secrets_file(resolved), vault=obj.vault).remove(name)
     obj.audit("secret.removed", engagement=resolved, data={"name": name})
     console.print(f"Removed secret [bold]{name}[/bold]")
 
 
-def _audit_path(obj: AppContext, engagement_id: str | None) -> tuple[object, Path]:
+def _audit_log(obj: AppContext, engagement_id: str | None) -> AuditLog:
+    """The audit chain of an engagement or of the platform.
+
+    The path comes from the path layout, so a configured `haibox-vault` owns
+    the chain instead of the operator account.
+    """
+
     if engagement_id:
         engagement = EngagementManager(obj.paths).resolve(engagement_id)
-        return engagement, obj.paths.engagement_audit_file(engagement.id)
-    return None, obj.paths.logs_dir / "audit.jsonl"
+        return obj.audit_log(engagement.id, chain=engagement.id)
+    return obj.audit_log(None)
 
 
 @audit_app.command("verify")
@@ -257,8 +263,7 @@ def audit_verify(
     """Verify the hash chain of an audit log."""
 
     obj = get_context(ctx)
-    _, path = _audit_path(obj, engagement_id)
-    result = AuditLog(path).verify()
+    result = _audit_log(obj, engagement_id).verify()
     if result.valid:
         console.print(f"Audit log valid ({result.entries} entries).")
         return
@@ -279,8 +284,7 @@ def audit_tail(
     if lines < 1:
         raise typer.BadParameter("lines must be positive")
     obj = get_context(ctx)
-    _, path = _audit_path(obj, engagement_id)
-    for entry in AuditLog(path).read(limit=lines):
+    for entry in _audit_log(obj, engagement_id).read(limit=lines):
         typer.echo(json.dumps(entry, sort_keys=True))
 
 

@@ -3,7 +3,7 @@
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-dedicated-vm-and-runtime-seam.md) | Dedicated VM and a narrow runtime seam | Superseded by 0006 |
-| [0002](0002-host-only-data-and-vault-identity.md) | Host-only data and a separate vault identity | Accepted; identity not implemented |
+| [0002](0002-host-only-data-and-vault-identity.md) | Host-only data and a separate vault identity | Accepted; identity implemented in 0013 |
 | [0003](0003-scope-enforcement-layers.md) | Scope enforcement in layers | Accepted; network layer not implemented |
 | [0004](0004-defer-ai-and-vpn.md) | Defer AI and VPN until the manual lane is proven | Partially superseded by 0007 |
 | [0005](0005-temporary-codename.md) | Keep "HAIBOX" as a temporary codename | Accepted |
@@ -14,6 +14,7 @@
 | [0010](0010-scoped-connectivity-profile.md) | Scoped connectivity profile for authorized external targets | Proposed; superseded by 0012 |
 | [0011](0011-gui-session-in-existing-runner.md) | Optional GUI sessions in the existing engagement runner | Proposed; prototype only |
 | [0012](0012-scoped-network-enforcement.md) | Scoped network enforcement: host boundary | Accepted; implemented in M2 |
+| [0013](0013-vault-identity-sink-and-scoped-egress.md) | Vault identity, off-VM sink, workspace quotas, scoped egress | Accepted; implemented in M2 (image and lifecycle open) |
 
 An ADR is required for any change that weakens a security invariant listed in
 `SECURITY.md`. Supersede an ADR with a new record; do not edit history.

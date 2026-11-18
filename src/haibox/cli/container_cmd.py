@@ -17,7 +17,7 @@ from haibox.engagement import EngagementManager
 from haibox.errors import ContainerError
 from haibox.models import Engagement
 from haibox.runtime.base import ContainerRuntime
-from haibox.runtime.spec import ContainerSpec, ensure_workspace_ownership
+from haibox.runtime.spec import ContainerSpec, ensure_workspace_ownership, workspace_usage
 
 container_app = typer.Typer(help="Manage engagement containers.")
 console = Console()
@@ -195,10 +195,12 @@ def container_stats(
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
     runtime = obj.get_runtime()
-    name = _spec(obj, engagement).name
+    spec = _spec(obj, engagement)
+    name = spec.name
     info = runtime.inspect_container(name)
     stats = runtime.container_stats(name)
     uptime = info.uptime_seconds
+    workspace_bytes = workspace_usage(spec.workspace)
     payload = {
         "container": name,
         "state": info.state,
@@ -210,6 +212,8 @@ def container_stats(
         "network_io": stats.network_io,
         "block_io": stats.block_io,
         "pids": stats.pids,
+        "workspace_bytes": workspace_bytes,
+        "workspace_quota": spec.workspace_quota or "none",
     }
     obj.audit("container.stats", engagement=engagement.id, data={"name": name})
     if obj.json_output:

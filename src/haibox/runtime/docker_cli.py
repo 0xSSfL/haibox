@@ -677,6 +677,14 @@ class DockerCli:
             )
         expect(str(raw.get("Name", "")).lstrip("/") == spec.name, "container name was changed")
         expect(config.get("Image") == spec.image, "container image was changed")
+        storage_opt = host.get("StorageOpt") or {}
+        if spec.workspace_quota:
+            expect(
+                str(storage_opt.get("size", "")) == spec.workspace_quota,
+                "the workspace storage quota was changed",
+            )
+        else:
+            expect(not storage_opt.get("size"), "a storage quota was added")
         tmpfs_raw = host.get("Tmpfs")
         tmpfs: dict[str, Any] = tmpfs_raw if isinstance(tmpfs_raw, dict) else {}
         expect("/tmp" in tmpfs and "/run" in tmpfs, "expected tmpfs mounts are missing")

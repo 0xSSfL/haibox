@@ -68,6 +68,11 @@ def engagement_init(
     health_cmd: str | None = typer.Option(
         None, "--health-cmd", help="In-container health command, run with /bin/sh -c."
     ),
+    workspace_quota: str | None = typer.Option(
+        None,
+        "--workspace-quota",
+        help="Workspace disk quota, e.g. 2g (needs a storage driver with quota support).",
+    ),
     health_interval: str = typer.Option("30s", "--health-interval", help="Probe interval."),
     health_timeout: str = typer.Option("5s", "--health-timeout", help="Probe timeout."),
     health_retries: int = typer.Option(3, "--health-retries", help="Failures before unhealthy."),
@@ -114,6 +119,7 @@ def engagement_init(
             gid=gid,
             notes=notes,
             healthcheck=healthcheck,
+            workspace_quota=workspace_quota,
             set_current=not no_current,
         )
     except PydanticValidationError as exc:

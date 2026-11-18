@@ -64,3 +64,11 @@ class VpnError(HAIBOXError):
 
 class AuditError(HAIBOXError):
     """Audit log error."""
+
+
+class VaultError(HAIBOXError):
+    """The `haibox-vault` identity or its storage is unusable."""
+
+
+class SinkError(HAIBOXError):
+    """The off-VM append-only sink is unusable."""

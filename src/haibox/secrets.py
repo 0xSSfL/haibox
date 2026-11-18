@@ -16,10 +16,13 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from haibox.errors import SecretError
 from haibox.utils.time import utc_now
+
+if TYPE_CHECKING:  # pragma: no cover - import cycle guard
+    from haibox.vault import Vault
 
 _NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 _API_VERSION = "haibox/v1"
@@ -33,8 +36,9 @@ class SecretInfo:
 
 
 class SecretStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, vault: Vault | None = None) -> None:
         self.path = path
+        self.vault = vault
 
     def _ensure_parent(self) -> None:
         if self.path.parent.is_symlink():
@@ -44,6 +48,8 @@ class SecretStore:
             self.path.parent.chmod(0o700)
 
     def _load(self) -> dict[str, Any]:
+        if self.vault is not None:
+            self.vault.require_access(self.path)
         if self.path.parent.is_symlink():
             raise SecretError(
                 f"secret directory must not be a symbolic link: {self.path.parent}"
@@ -66,6 +72,12 @@ class SecretStore:
     def _write(self, payload: dict[str, Any]) -> None:
         self._ensure_parent()
         text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        if self.vault is not None and self.vault.configured:
+            try:
+                self.vault.write_secret_file(self.path, text)
+            except OSError as exc:
+                raise SecretError(f"cannot write secret store {self.path}: {exc}") from exc
+            return
         fd, temp_name = tempfile.mkstemp(
             prefix=".secrets-", suffix=".tmp", dir=str(self.path.parent)
         )

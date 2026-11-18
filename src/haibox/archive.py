@@ -416,7 +416,7 @@ def import_engagement(
     staging.replace(root)
 
     renamed = engagement_id != manifest.engagement_id
-    AuditLog(paths.logs_dir / "audit.jsonl").append(
+    AuditLog(paths.platform_audit_file()).append(
         "engagement.imported",
         engagement=engagement_id,
         data={

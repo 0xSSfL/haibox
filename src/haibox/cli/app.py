@@ -24,12 +24,15 @@ from haibox.cli.image_cmd import image_app
 from haibox.cli.report_cmd import report_app
 from haibox.cli.scope_cmd import scope_app
 from haibox.cli.store_cmd import audit_app, evidence_app, secret_app
+from haibox.cli.vault_cmd import vault_app
 from haibox.cli.vpn_cmd import vpn_app
 from haibox.config import load_config, write_default_config
 from haibox.errors import HAIBOXError
 from haibox.images.catalog import ImageCatalog
 from haibox.paths import Paths
 from haibox.profiles import list_profiles
+from haibox.sink import Sink
+from haibox.vault import Vault, vault_paths
 from haibox.version import __version__
 
 app = typer.Typer(
@@ -48,6 +51,7 @@ app.add_typer(evidence_app, name="evidence")
 app.add_typer(secret_app, name="secret")
 app.add_typer(audit_app, name="audit")
 app.add_typer(vpn_app, name="vpn")
+app.add_typer(vault_app, name="vault")
 app.add_typer(gui_app, name="gui")
 app.add_typer(report_app, name="report")
 register_execution(app)
@@ -106,6 +110,7 @@ def _root(
     paths = Paths.resolve(data_dir=data_dir, config_dir=config_dir)
     paths.ensure()
     config = load_config(paths, config_file=config_file)
+    paths = paths.with_vault(vault_paths(paths, config.vault))
     ctx.obj = AppContext(
         paths=paths,
         config=config,
@@ -115,6 +120,8 @@ def _root(
         json_output=json_output,
         assume_yes=assume_yes,
         debug=debug,
+        vault=Vault(paths, runner_uid=config.defaults.uid),
+        sink=Sink.from_settings(config.sink),
     )
     if verbose:
         ui.muted(f"config: {paths.config_file}")

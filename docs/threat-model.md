@@ -283,9 +283,15 @@ backup is required for real assurance.
 **Current mitigations:** hash chain, mode 0600, `O_NOFOLLOW`, sequence
 validation, redaction before storage.
 
-**Residual risk:** a host user can rewrite the entire chain. The log is not
-signed and is not shipped off-host. The future vault identity and remote
-append-only sink address this.
+**Current mitigations (2026-11-17):** the `haibox-vault` identity can own the
+audit chains and the secret stores, so a process running as the operator
+account cannot rewrite them; the append-only off-VM sink receives a copy of
+every entry and of every evidence artifact, and a failed copy fails the
+command that triggered it.
+
+**Residual risk:** a host user in the vault identity can still rewrite the
+local chain. The log is not signed, and the sink copy is not proof against an
+operator who controls both ends.
 
 ### T12. Supply-chain compromise
 
@@ -312,11 +318,15 @@ A compromised upstream at the pinned version is still possible.
 exhausts memory.
 
 **Current mitigations:** CPU, memory, and PID limits; log rotation; tmpfs size
-limits.
+limits; a workspace quota that caps the container's writable layer through the
+daemon (`--storage-opt size=`, read back and verified after creation), refuses
+a runner whose workspace is already over the quota, and is reported by
+`haibox container stats`.
 
-**Residual risk:** no workspace disk quota; a runner can fill the host disk.
-Add a project quota or a dedicated volume with a quota before untrusted
-engagements.
+**Residual risk:** the workspace is a bind mount, so the daemon cannot bound
+it; between two samples a runner can fill the workspace and the host disk. A
+filesystem project quota (XFS) on a dedicated volume is the real answer and
+needs root, so it is not implemented.
 
 The optional health probe is in-container only: Docker runs it with
 `/bin/sh -c` as the runner user, inside the same namespaces and the read-only
