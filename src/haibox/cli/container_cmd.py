@@ -17,6 +17,7 @@ from haibox.engagement import EngagementManager
 from haibox.errors import ContainerError
 from haibox.models import Engagement
 from haibox.runtime.base import ContainerRuntime
+from haibox.runtime.egress_spec import EgressProxySpec
 from haibox.runtime.spec import ContainerSpec, ensure_workspace_ownership, workspace_usage
 
 container_app = typer.Typer(help="Manage engagement containers.")
@@ -31,11 +32,51 @@ def _spec(obj: AppContext, engagement: Engagement) -> ContainerSpec:
     return ContainerSpec.from_engagement(engagement, obj.paths)
 
 
+def _egress_spec(obj: AppContext, engagement: Engagement) -> EgressProxySpec | None:
+    """The egress proxy specification of an engagement, if it has one."""
+
+    if not engagement.runtime.egress_proxy:
+        return None
+    return EgressProxySpec.from_engagement(engagement, obj.paths)
+
+
+def _ensure_egress_proxy(
+    obj: AppContext, engagement: Engagement, runtime: ContainerRuntime
+) -> EgressProxySpec | None:
+    """Create and start the egress proxy before the runner needs it.
+
+    The runner is started only after the proxy is up: a runner whose proxy is
+    missing would silently have no egress, and a tool that ignores the
+    proxy variables would get a connection error rather than a silent
+    failure.
+    """
+
+    spec = _egress_spec(obj, engagement)
+    if spec is None:
+        return None
+    if runtime.inspect_container_optional(spec.name) is None:
+        runtime.create_egress_proxy(spec)
+        obj.audit(
+            "egress_proxy.created",
+            engagement=engagement.id,
+            data={
+                "name": spec.name,
+                "image": spec.image,
+                "network": spec.network,
+                "egress_network": spec.egress_network,
+                "port": spec.port,
+            },
+        )
+    runtime.start_container(spec.name)
+    return spec
+
+
 def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerRuntime, str]:
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     info = runtime.inspect_container_optional(spec.name)
     if info is None:
+        _ensure_egress_proxy(obj, engagement, runtime)
         ensure_workspace_ownership(spec.workspace, spec.uid, spec.gid)
         runtime.create_container(spec)
         obj.audit(
@@ -67,6 +108,7 @@ def container_create(
     if runtime.inspect_container_optional(spec.name) is not None:
         raise ContainerError(f"container already exists: {spec.name}")
     ensure_workspace_ownership(spec.workspace, spec.uid, spec.gid)
+    _ensure_egress_proxy(obj, engagement, runtime)
     container_id = runtime.create_container(spec)
     obj.audit(
         "container.created",
@@ -87,6 +129,7 @@ def container_start(
     engagement = _engagement(obj, engagement_id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
+    _ensure_egress_proxy(obj, engagement, runtime)
     runtime.start_container(spec.name)
     obj.audit("container.started", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Started [bold]{spec.name}[/bold]")
@@ -142,6 +185,17 @@ def container_remove(
     runtime.remove_container(spec.name, force=force)
     obj.audit("container.removed", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Removed [bold]{spec.name}[/bold]")
+    # The proxy is a component of the same engagement: leaving it behind
+    # would keep a container with a default route to the host alive.
+    proxy = _egress_spec(obj, engagement)
+    if proxy is not None and runtime.inspect_container_optional(proxy.name) is not None:
+        runtime.remove_container(proxy.name, force=True)
+        obj.audit(
+            "egress_proxy.removed",
+            engagement=engagement.id,
+            data={"name": proxy.name},
+        )
+        console.print(f"Removed [bold]{proxy.name}[/bold]")
 
 
 @container_app.command("ps")

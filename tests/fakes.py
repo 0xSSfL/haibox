@@ -23,6 +23,7 @@ from haibox.runtime.base import (
     ImageInfo,
     NetworkInfo,
 )
+from haibox.runtime.egress_spec import EgressProxySpec
 from haibox.runtime.process import ProcessResult, ProcessStream
 from haibox.runtime.spec import ContainerSpec
 from haibox.runtime.vpn_spec import VpnGatewaySpec
@@ -42,6 +43,8 @@ class FakeRuntime:
     networks: dict[str, str] = field(default_factory=dict)
     network_profiles: dict[str, str] = field(default_factory=dict)
     vpn_networks: dict[str, str] = field(default_factory=dict)
+    egress_networks: dict[str, str] = field(default_factory=dict)
+    connected: dict[str, set[str]] = field(default_factory=dict)
     policies: dict[str, Scope] = field(default_factory=dict)
     missing_images: set[str] = field(default_factory=set)
     calls: list[tuple[str, tuple[Any, ...]]] = field(default_factory=list)
@@ -76,7 +79,12 @@ class FakeRuntime:
 
     def network_exists(self, name: str) -> bool:
         self._record("network_exists", name)
-        return name == "none" or name in self.networks or name in self.vpn_networks
+        return (
+            name == "none"
+            or name in self.networks
+            or name in self.vpn_networks
+            or name in self.egress_networks
+        )
 
     def network_inspect(self, name: str) -> NetworkInfo:
         self._record("network_inspect", name)
@@ -99,14 +107,28 @@ class FakeRuntime:
             gateway=None,
         )
 
-    def network_remove(
-        self, name: str, network_profile: NetworkProfile | None = None
-    ) -> None:
+    def network_remove(self, name: str, network_profile: NetworkProfile | None = None) -> None:
         self._record("network_remove", name, network_profile)
         if name not in self.networks:
             raise ContainerError(f"network not found: {name}")
         del self.networks[name]
         self.network_profiles.pop(name, None)
+
+    def network_connect(self, container: str, network: str) -> None:
+        self._record("network_connect", container, network)
+        if container not in self.containers:
+            raise ContainerError(f"container not found: {container}")
+        self.connected.setdefault(container, set()).add(network)
+
+    def egress_network_create(self, name: str, engagement_id: str) -> None:
+        self._record("egress_network_create", name, engagement_id)
+        self.egress_networks.setdefault(name, engagement_id)
+
+    def egress_network_remove(self, name: str, engagement_id: str) -> None:
+        self._record("egress_network_remove", name, engagement_id)
+        if self.egress_networks.get(name) != engagement_id:
+            raise ContainerError(f"egress network not found or not owned: {name}")
+        del self.egress_networks[name]
 
     def vpn_network_create(self, name: str, vpn_name: str) -> None:
         self._record("vpn_network_create", name, vpn_name)
@@ -150,6 +172,31 @@ class FakeRuntime:
             network_mode=spec.network,
             networks=(spec.network,),
         )
+        return container_id
+
+    def create_egress_proxy(self, spec: EgressProxySpec) -> str:
+        self._record("create_egress_proxy", spec)
+        if spec.name in self.containers:
+            raise ContainerError(f"egress proxy already exists: {spec.name}")
+        self.egress_network_create(spec.egress_network, spec.engagement_id)
+        container_id = f"fake-egress-{len(self.containers) + 1:04d}"
+        self.containers[spec.name] = ContainerInfo(
+            id=container_id,
+            name=spec.name,
+            image=spec.image,
+            state="created",
+            status="Created",
+            labels={
+                "haibox.managed": "true",
+                "haibox.kind": "egress-proxy",
+                "haibox.engagement": spec.engagement_id,
+                "haibox.image": spec.image,
+                "haibox.created-by": "haibox-platform",
+            },
+            network_mode=spec.network,
+            networks=(spec.network,),
+        )
+        self.network_connect(spec.name, spec.egress_network)
         return container_id
 
     def create_vpn_gateway(self, spec: VpnGatewaySpec) -> str:
@@ -239,18 +286,14 @@ class FakeRuntime:
         self._container(name)
         return 0
 
-    def exec_capture(
-        self, name: str, command: list[str], timeout: int | None = None
-    ) -> ExecResult:
+    def exec_capture(self, name: str, command: list[str], timeout: int | None = None) -> ExecResult:
         self._record("exec_capture", name, tuple(command), timeout)
         self._container(name)
         if self.exec_results:
             return self.exec_results.pop(0)
         return ExecResult(exit_code=0, stdout="", stderr="")
 
-    def exec_detached(
-        self, name: str, command: list[str], timeout: int | None = None
-    ) -> None:
+    def exec_detached(self, name: str, command: list[str], timeout: int | None = None) -> None:
         self._record("exec_detached", name, tuple(command), timeout)
         self._container(name)
         self.detached_commands.append(tuple(command))

@@ -143,14 +143,28 @@ and adds a per-engagement nftables table: out-of-scope addresses and host-bound
 traffic are dropped, the allowlist mirrors `ScopeMatcher` (per-entry ports and
 the port allow-list included, so it is never wider than the matcher), and a
 scope containing hostnames is refused at creation time rather than partly
-enforced. Its limit is the opposite one — a `scoped` runner cannot reach its
-*authorized* external targets either, so `scoped` is strictly more restrictive
-than the scope file and provides no external egress. Enforcement on a real
-Docker endpoint is also unverified: real `nft` evidence comes from `unshare -rn`
+enforced. Enforcement of that table on a real Docker endpoint is still
+unverified: real `nft` evidence comes from `unshare -rn`
 (ruleset load and read-back) and a packet-level probe in `unshare -rmn`, but
 neither touches Docker. Do not describe out-of-scope traffic as network-enforced
 on a real host until the negative integration tests run and Docker's own
 `FORWARD` rules are proven unable to accept what the engagement table drops.
+
+Since 2026-11-18 the scoped profile also has a controlled egress path
+(ADR-0013): a scope-enforcing proxy in its own container, which the runner
+reaches on the engagement network and which reaches the world through a
+separate egress segment that no runner joins. The proxy applies the same
+matcher as the CLI, refuses the loopback, link-local, and metadata ranges
+whatever the scope says, and refuses an unauthorised destination before a
+socket is opened. This was exercised against a real Docker endpoint: an
+authorised destination was reachable, an unauthorised one was refused with
+`403`, the loopback was refused, and a client that ignored the proxy
+variables had no egress at all. The residual risk moved rather than
+disappeared: the egress path now exists, so the proxy is a component that
+enforces the scope in userspace, and a tool that ignores the proxy variables
+gets no egress (fail-closed, but not a guarantee). The end-to-end scoped
+engagement — the proxy and a real runner together — has not been run, because
+creating a scoped runner needs the host nftables policy and therefore root.
 
 ### T4. DNS rebinding and name resolution
 

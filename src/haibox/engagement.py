@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from pydantic import ValidationError as PydanticValidationError
@@ -18,6 +18,7 @@ from haibox.errors import EngagementError
 from haibox.models import (
     Engagement,
     Healthcheck,
+    NetworkMode,
     Profile,
     ResourceLimits,
     RuntimeSettings,
@@ -68,6 +69,9 @@ class EngagementManager:
         notes: str = "",
         healthcheck: Healthcheck | None = None,
         workspace_quota: str | None = None,
+        egress_proxy: bool = False,
+        egress_port: int = 3129,
+        network_mode: str | None = None,
         set_current: bool = True,
     ) -> Engagement:
         self.paths.ensure()
@@ -92,10 +96,19 @@ class EngagementManager:
         )
         runtime_uid = os.getuid() if uid is None else uid
         runtime_gid = os.getgid() if gid is None else gid
-        network_name = (
-            "none" if profile.network == "none" else f"haibox-{engagement_id}-net"
-        )
+        # The profile decides the network shape unless the operator overrides
+        # it explicitly.  The snapshot records the choice, so a later config
+        # change never widens an existing engagement.
+        if network_mode is not None and network_mode not in ("isolated", "scoped", "none"):
+            raise EngagementError(f"unsupported network mode: {network_mode!r}")
+        mode: NetworkMode = cast(NetworkMode, network_mode or profile.network)
+        network_name = "none" if mode == "none" else f"haibox-{engagement_id}-net"
         environment = dict(profile.environment)
+        if egress_proxy and mode != "scoped":
+            raise EngagementError(
+                "the egress proxy needs the 'scoped' network; the engagement "
+                f"uses {mode!r}"
+            )
         environment.update(
             {
                 "HOME": "/workspace/.home",
@@ -107,6 +120,21 @@ class EngagementManager:
                 "HAIBOX_SCOPE_FILE": "/etc/haibox/scope.json",
             }
         )
+        if egress_proxy:
+            # The runner has no route of its own: every request it makes has
+            # to go through the proxy, which enforces the scope.
+            environment.update(
+                {
+                    "HTTP_PROXY": f"http://haibox-egress-{engagement_id}:{egress_port}",
+                    "HTTPS_PROXY": f"http://haibox-egress-{engagement_id}:{egress_port}",
+                    "http_proxy": f"http://haibox-egress-{engagement_id}:{egress_port}",
+                    "https_proxy": f"http://haibox-egress-{engagement_id}:{egress_port}",
+                    "NO_PROXY": "",
+                    "no_proxy": "",
+                    "ALL_PROXY": "",
+                    "all_proxy": "",
+                }
+            )
         now = utc_now()
         engagement = Engagement(
             id=engagement_id,
@@ -125,11 +153,13 @@ class EngagementManager:
                 pids_limit=resources.pids_limit,
                 uid=runtime_uid,
                 gid=runtime_gid,
-                network_mode=profile.network,
+                network_mode=mode,
                 capabilities=profile.capabilities,
                 environment=environment,
                 healthcheck=healthcheck if healthcheck is not None else profile.healthcheck,
                 workspace_quota=resources.workspace_quota,
+                egress_proxy=egress_proxy,
+                egress_port=egress_port,
             ),
             vpn_provider=vpn_provider,
             notes=notes,

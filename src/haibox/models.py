@@ -183,6 +183,15 @@ class RuntimeSettings(StrictModel):
     environment: dict[str, str] = Field(default_factory=dict)
     healthcheck: Healthcheck | None = None
     workspace_quota: str = ""
+    egress_proxy: bool = False
+    egress_port: int = 3129
+
+    @field_validator("egress_port")
+    @classmethod
+    def _valid_egress_port(cls, value: int) -> int:
+        if not 1024 <= value <= 65535:
+            raise ValueError("egress_port must be between 1024 and 65535")
+        return value
 
     @field_validator("workspace_quota")
     @classmethod
@@ -237,6 +246,11 @@ class RuntimeSettings(StrictModel):
             raise ValueError("network_mode 'none' requires network_name 'none'")
         if self.network_mode in ("isolated", "scoped") and self.network_name == "none":
             raise ValueError(f"network_mode '{self.network_mode}' requires a haibox network")
+        if self.egress_proxy and self.network_mode != "scoped":
+            raise ValueError(
+                "the egress proxy needs the 'scoped' network mode: the isolated "
+                "profile has no route to authorise and 'none' has no network"
+            )
         return self
 
 
@@ -596,6 +610,7 @@ class SinkSettings(StrictModel):
 
 
 NetworkProfile = Literal["isolated", "scoped"]
+NetworkMode = Literal["isolated", "none", "scoped"]
 
 
 class NetworkSettings(StrictModel):

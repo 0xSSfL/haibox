@@ -26,6 +26,7 @@ from haibox.runtime.base import (
     NetworkInfo,
     parse_labels,
 )
+from haibox.runtime.egress_spec import PACKAGE_MOUNT, EgressProxySpec
 from haibox.runtime.process import CommandRunner, ProcessResult, SubprocessRunner
 from haibox.runtime.spec import ContainerSpec
 from haibox.runtime.vpn_spec import VpnGatewaySpec
@@ -296,6 +297,76 @@ class DockerCli:
             return
         self.network_create(name, engagement_id, network_profile)
 
+    def egress_network_create(self, name: str, engagement_id: str) -> None:
+        """Create the bridge that carries the egress proxy's default route.
+
+        This network is intentionally not ``--internal``: the proxy needs a
+        default route to reach an authorised target.  Engagement runners
+        never attach to it, so it is the only path off the host that a
+        scoped runner can use, and it is reachable only through the proxy,
+        which enforces the scope.
+        """
+
+        if not _NETWORK_RE.fullmatch(name):
+            raise ContainerError(f"invalid egress network name: {name!r}")
+        if self.network_exists(name):
+            self._require_egress_network(name, engagement_id)
+            return
+        self._check(
+            [
+                "network",
+                "create",
+                "--driver",
+                "bridge",
+                "--label",
+                "haibox.managed=true",
+                "--label",
+                "haibox.kind=egress-segment",
+                "--label",
+                f"haibox.engagement={engagement_id}",
+                "--label",
+                "haibox.created-by=haibox-platform",
+                name,
+            ]
+        )
+
+    def _require_egress_network(self, name: str, engagement_id: str) -> NetworkInfo:
+        info = self.network_inspect(name)
+        if not info.managed:
+            raise ContainerError(
+                f"refusing to use network {name!r}: missing haibox.managed=true label"
+            )
+        if info.labels.get("haibox.kind") != "egress-segment":
+            raise ContainerError(f"refusing network {name!r}: it is not an egress segment")
+        if info.labels.get("haibox.engagement") != engagement_id:
+            raise ContainerError(
+                f"refusing to use network {name!r}: it belongs to another engagement"
+            )
+        if info.internal:
+            raise ContainerError(
+                f"refusing network {name!r}: an egress segment must have a default route"
+            )
+        return info
+
+    def egress_network_remove(self, name: str, engagement_id: str) -> None:
+        self._require_egress_network(name, engagement_id)
+        self._check(["network", "rm", name])
+
+    def network_connect(self, container: str, network: str) -> None:
+        """Attach a container to another managed network.
+
+        Only the egress proxy uses this: the runner never joins a segment
+        that carries a default route.
+        """
+
+        self._require_managed_container(container)
+        info = self.network_inspect(network)
+        if not info.managed:
+            raise ContainerError(
+                f"refusing to connect to network {network!r}: missing haibox.managed=true label"
+            )
+        self._check(["network", "connect", network, container])
+
     def vpn_network_create(self, name: str, vpn_name: str) -> None:
         """Create a labelled bridge with egress for the trusted VPN gateway.
 
@@ -552,6 +623,29 @@ class DockerCli:
             raise
         return result.stdout.strip()
 
+    def create_egress_proxy(self, spec: EgressProxySpec) -> str:
+        """Create the egress proxy and attach it to the egress segment.
+
+        The proxy is created on the engagement network — the same internal
+        segment the runner is on — and only then connected to the segment
+        that carries a default route.  The order matters: the engagement
+        network is internal, so it never contributes a default route, and the
+        proxy's route off the host therefore comes from the egress segment
+        alone.
+        """
+
+        if self.inspect_container_optional(spec.name) is not None:
+            raise ContainerError(f"egress proxy already exists: {spec.name}")
+        self.egress_network_create(spec.egress_network, spec.engagement_id)
+        result = self._check(spec.to_create_args(), timeout=max(self.settings.timeout_seconds, 120))
+        try:
+            self.network_connect(spec.name, spec.egress_network)
+            self._verify_created_egress_proxy(spec)
+        except Exception:
+            self._run(["rm", "--force", "--volumes", spec.name])
+            raise
+        return result.stdout.strip()
+
     def inspect_container_optional(self, name: str) -> ContainerInfo | None:
         result = self._run(["inspect", name])
         if not result.ok:
@@ -737,6 +831,95 @@ class DockerCli:
         if problems:
             raise ContainerError(
                 "created container failed the security verification: " + "; ".join(problems)
+            )
+
+    def _verify_created_egress_proxy(self, spec: EgressProxySpec) -> None:
+        """Refuse a proxy whose shape is not the one that was specified."""
+
+        raw = self._inspect_raw(spec.name)
+        host_raw = raw.get("HostConfig")
+        host: dict[str, Any] = host_raw if isinstance(host_raw, dict) else {}
+        config_raw = raw.get("Config")
+        config: dict[str, Any] = config_raw if isinstance(config_raw, dict) else {}
+        mounts_raw = raw.get("Mounts")
+        mounts: list[Any] = mounts_raw if isinstance(mounts_raw, list) else []
+        network_raw = raw.get("NetworkSettings")
+        network: dict[str, Any] = network_raw if isinstance(network_raw, dict) else {}
+        networks_raw = network.get("Networks")
+        networks = (
+            {str(key) for key in networks_raw} if isinstance(networks_raw, dict) else set()
+        )
+        container_id = str(raw.get("Id", ""))
+        problems: list[str] = []
+
+        docker_managed_binds = {"/etc/resolv.conf", "/etc/hostname", "/etc/hosts"}
+        docker_managed_tmpfs = {"/dev/shm", "/dev/mqueue"}
+
+        def expect(condition: bool, message: str) -> None:
+            if not condition:
+                problems.append(message)
+
+        expect(host.get("Privileged") is False, "proxy is privileged")
+        expect(host.get("ReadonlyRootfs") is True, "proxy root filesystem is not read-only")
+        expect(host.get("PidMode") in ("", "private"), "host PID namespace is enabled")
+        expect(host.get("IpcMode") in ("", "private"), "host IPC namespace is enabled")
+        expect(not host.get("Devices"), "devices were passed through")
+        expect(not host.get("Binds"), "legacy bind mounts were used")
+        expect(not host.get("PortBindings"), "ports were published")
+        expect(host.get("CapDrop") == ["ALL"], "capabilities were not dropped")
+        expect(not host.get("CapAdd"), "capabilities were added to the proxy")
+        security_opt = host.get("SecurityOpt") or []
+        expect(
+            any(str(item).startswith("no-new-privileges") for item in security_opt),
+            "no-new-privileges is missing",
+        )
+        expect(config.get("User") == f"{spec.uid}:{spec.gid}", "proxy user was changed")
+        expect(str(raw.get("Name", "")).lstrip("/") == spec.name, "proxy name was changed")
+        expect(config.get("Image") == spec.image, "proxy image was changed")
+        expect(
+            str(host.get("RestartPolicy", {}).get("Name", "no")) == "no",
+            "restart policy is not 'no'",
+        )
+        expect(spec.network in networks, "the proxy is not on the engagement network")
+        expect(spec.egress_network in networks, "the proxy is not on the egress segment")
+
+        destinations: set[str] = set()
+        for mount in mounts:
+            if not isinstance(mount, dict):
+                continue
+            destination = str(mount.get("Destination", ""))
+            destinations.add(destination)
+            if destination == "/etc/haibox/scope.json":
+                expect(
+                    str(mount.get("Source", "")) == str(spec.scope_file),
+                    "scope file source changed",
+                )
+                expect(bool(mount.get("RW")) is False, "scope file is not read-only")
+            elif destination == f"{PACKAGE_MOUNT}/haibox":
+                expect(
+                    str(mount.get("Source", "")) == str(spec.package_root),
+                    "package source changed",
+                )
+                expect(bool(mount.get("RW")) is False, "the package mount is not read-only")
+            elif destination == "/tmp":
+                expect(str(mount.get("Type", "")) == "tmpfs", "/tmp is not tmpfs")
+            elif destination in docker_managed_binds:
+                source = str(mount.get("Source", ""))
+                expect(
+                    bool(container_id) and f"/containers/{container_id}" in source,
+                    f"{destination} does not come from this container's state directory",
+                )
+            elif destination in docker_managed_tmpfs:
+                expect(
+                    str(mount.get("Type", "")) == "tmpfs",
+                    f"{destination} is not a tmpfs mount",
+                )
+            else:
+                problems.append(f"unexpected mount destination: {destination}")
+
+        if problems:
+            raise ContainerError(
+                "created egress proxy failed the security verification: " + "; ".join(problems)
             )
 
     def _verify_created_vpn_gateway(self, spec: VpnGatewaySpec) -> None:

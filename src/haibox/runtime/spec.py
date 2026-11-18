@@ -10,14 +10,17 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
 
 from haibox.errors import ValidationError
-from haibox.models import ALLOWED_CAPABILITIES, FORBIDDEN_ENV_KEYS, Engagement, Healthcheck
+from haibox.models import (
+    ALLOWED_CAPABILITIES,
+    FORBIDDEN_ENV_KEYS,
+    Engagement,
+    Healthcheck,
+    NetworkMode,
+)
 from haibox.paths import Paths
 from haibox.runtime.base import labels_for
-
-NetworkMode = Literal["isolated", "none", "scoped"]
 
 _NAME_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
 _NETWORK_RE = re.compile(r"^(haibox-[a-z0-9][a-z0-9-]{0,61}|none)$")

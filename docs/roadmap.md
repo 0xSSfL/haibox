@@ -184,20 +184,36 @@ hardens trusted storage.
       under `unshare -rn nft -f` and pass read-back verification, and the
       host-bound block was demonstrated at packet level inside `unshare -rmn`.
       Neither touches a Docker network.
-- [~] provide controlled external egress for the `scoped` profile.
-      *Designed and partially implemented (2026-11-17, ADR-0013):* TPROXY cannot
+- [x] provide controlled external egress for the `scoped` profile.
+      *Designed (2026-11-17, ADR-0013) and implemented (2026-11-18):* TPROXY cannot
       work — ADR-0012 proved the runner's packet to an external address never
       leaves the bridge, and the runner may not add a route because all
       capabilities are dropped. The direction is a **scope-enforcing proxy**: the
       runner keeps no route and no capability, gains `HTTP_PROXY`/`HTTPS_PROXY`
       with an empty `NO_PROXY`, and the proxy refuses every destination the
-      scope does not authorise (same `ScopeMatcher`, exclusions win) plus the
-      loopback, link-local, and metadata ranges whatever the scope says. The
-      decision logic is implemented in `haibox.egress` and unit-tested
-      (allow, deny, exclusion precedence, blocked ranges, and a live relay).
-      **Still open:** the image that carries the proxy, its container lifecycle
-      (attachment to the engagement segment and to an egress segment), and the
-      end-to-end proof against a real Docker endpoint.
+      scope does not authorise (same matcher, exclusions win) plus the
+      loopback, link-local, and metadata ranges whatever the scope says.
+      *Implemented:* the proxy runs in its own container. It joins the internal
+      engagement network the runner is on and, second, an *egress segment* — a
+      plain bridge with a default route that no runner ever joins, so it is the
+      only path off the host a scoped runner can use. The proxy is not
+      privileged (no capabilities, no devices, no published port, read-only
+      root filesystem, two read-only mounts: the scope file and the platform
+      package) and runs from `haibox/core`, which has Python and nothing else.
+      The matcher it uses is the platform's own (`haibox.matching`, free of the
+      platform's data model), so the proxy enforces exactly the rules the CLI
+      shows; a test asserts the two agree on every decision.
+      `engagement init --network scoped --egress-proxy` records the choice, and
+      the CLI creates and starts the proxy before the runner and removes it
+      with the engagement.
+      *Evidence (real Docker endpoint, `haibox` context):* an authorised
+      destination was reachable through the proxy, a destination the scope did
+      not name was refused with `403`, the loopback was refused although the
+      scope named it, and a client that ignored the proxy variables had no
+      egress at all (`tests/integration/test_egress_proxy.py`).
+      **Still open:** the end-to-end scoped engagement — the proxy and a real
+      runner together — could not be exercised here, because creating a scoped
+      runner applies the host nftables policy, which needs root.
 - [~] add negative integration tests proving a runner cannot bypass scope even
       when a tool ignores the scope file.
       *Added (2026-11-17):* `tests/integration/test_scope_enforcement.py` loads
@@ -210,6 +226,12 @@ hardens trusted storage.
       only as root. They have not run against a real Docker endpoint yet, and
       Docker's own `FORWARD`/`MASQUERADE` rules are still not proven unable to
       accept what the engagement table drops.
+      *Added (2026-11-18):* the egress path has its own Docker-level negatives,
+      and they **do** run against a real endpoint: a client on the internal
+      engagement network reached an unauthorised address only through the proxy,
+      which refused it; the loopback was refused; and a client that ignored the
+      proxy variables had no route at all
+      (`tests/integration/test_egress_proxy.py`).
 - [x] create a separate `haibox-vault` identity for secrets and audit (ADR-0002,
       ADR-0013);
       *Implemented:* the identity is a numeric uid/gid, because HAIBOX does not

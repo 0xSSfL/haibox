@@ -102,10 +102,28 @@ What still works is a *userspace* proxy the runner can address directly:
 * a tool inside the runner that ignores the proxy variables gets no egress at
   all, which is the intended failure mode.
 
-The proxy speaks plain HTTP and `CONNECT`. The decision logic
-(`haibox.egress`) is implemented and unit-tested; the image that carries it
-and the container lifecycle that attaches it to the engagement segment and to
-an egress segment are still open.
+The proxy speaks plain HTTP and `CONNECT`. It runs in its own container, not
+inside the runner:
+
+* the proxy container joins the engagement network — the same internal
+  segment the runner is on — and, second, an *egress segment*: a plain
+  bridge with a default route that no runner ever joins. The engagement
+  network is internal, so it never contributes a route; the proxy's route
+  off the host therefore comes from the egress segment alone;
+* the proxy is not privileged: no capabilities, no devices, no published
+  port, a read-only root filesystem, and only two read-only mounts — the
+  scope file it enforces and the platform package it runs from;
+* it runs from the smallest catalog image, `haibox/core`, which has Python
+  and the standard library and none of the platform's dependencies. The
+  matcher it uses is the platform's own: `haibox.matching` holds the scope
+  matching with no dependency on the platform's data model, so the proxy
+  reads the scope file and enforces exactly the rules the CLI shows, and a
+  test asserts that the two agree on every decision.
+
+`engagement init --network scoped --egress-proxy` records the choice in the
+engagement snapshot; the CLI creates and starts the proxy before the runner,
+points the runner at it, and removes the proxy and its segment with the
+engagement.
 
 ## Consequences
 
@@ -128,6 +146,17 @@ an egress segment are still open.
 * The generated scoped ruleset is loaded into a real kernel in a private
   namespace (`unshare -rn nft -f`) and the read-back is checked against the
   policy that produced it: `tests/integration/test_scope_enforcement.py`.
+* Against a real Docker endpoint the proxy container, the internal
+  engagement network, and the egress segment were exercised together: an
+  authorised destination was reachable through the proxy, a destination the
+  scope did not name was refused with `403`, the loopback was refused even
+  though the scope named it, and a client that ignored the proxy variables
+  had no egress at all
+  (`tests/integration/test_egress_proxy.py`).
+* The end-to-end scoped engagement — the proxy and a real runner together —
+  could not be exercised here: creating a scoped runner applies the host
+  nftables policy, which needs root. The proxy side is therefore verified
+  against a real endpoint and the runner side against the fake runtime.
 * The Docker-level negative tests (a runner that ignores the scope file
   cannot reach an unauthorised address) need a root-capable Docker host and
   are skipped elsewhere.

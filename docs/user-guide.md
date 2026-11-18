@@ -234,7 +234,7 @@ disabling it.
 
 | Command | Purpose |
 |---|---|
-| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`, `--workspace-quota` (for example `2g`). |
+| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`, `--workspace-quota` (for example `2g`), `--network` (`isolated`, `scoped`, or `none`), `--egress-proxy`, `--egress-port`. |
 | `list` | List engagements with status and profile. |
 | `show [ID] [--json]` | Show one engagement. |
 | `use ID` | Set the current engagement. |
@@ -506,10 +506,6 @@ hostnames is refused at creation time rather than partly enforced.
 
 Two limits matter before you use it:
 
-- **`scoped` does not provide external egress.** The runner has no default
-  route, so it cannot reach an authorized external target either. `scoped` is
-  strictly more restrictive than the scope file, never less. If you need
-  external targets, `scoped` is not the supported path yet.
 - **The policy is not yet verified on a real Docker endpoint.** The generated
   rulesets have been loaded in a real kernel with `unshare -rn nft -f` and read
   back, and the host-bound block has been demonstrated at packet level inside
@@ -517,6 +513,57 @@ Two limits matter before you use it:
   out-of-scope connection is dropped even when the tool ignores the scope file,
   and that Docker's own `FORWARD` rules cannot accept what this table drops —
   are open M2 work and need a root-capable Docker host. See ADR-0012.
+- **A scoped runner without the egress proxy has no external egress at all.**
+  The runner has no default route, so it cannot reach an authorized external
+  target either: `scoped` without the proxy is strictly more restrictive than
+  the scope file, never less. The proxy (below) is the supported path to an
+  authorized external target.
+
+### Controlled egress with the proxy
+
+The scope-enforcing proxy gives a `scoped` runner a controlled path to the
+targets the scope names (ADR-0013):
+
+```bash
+uv run haibox engagement init my-lab \
+  --target 10.10.20.5 --allowed-port 443 \
+  --network scoped --egress-proxy
+```
+
+`--network scoped` puts the engagement on the scoped network shape; the
+built-in profiles are `isolated`, so the network mode is chosen explicitly.
+`--egress-proxy` adds the proxy and fails if the engagement is not `scoped`.
+`--egress-port` changes the port the proxy listens on (default `3129`).
+
+What changes:
+
+- The proxy runs in its own container, `haibox-egress-<id>`. It joins the
+  engagement network and, second, an *egress segment* — a plain bridge with a
+  default route that no runner joins, so it is the only path off the host a
+  scoped runner can use.
+- The runner keeps no route and no capability. It gains `HTTP_PROXY` and
+  `HTTPS_PROXY` pointing at the proxy, with an empty `NO_PROXY`.
+- The proxy applies the same matcher as the CLI: a destination the scope does
+  not authorise is refused with `403` before a socket is opened, exclusions
+  win over the allow-list, and the loopback, link-local, and metadata ranges
+  are refused whatever the scope says.
+- The proxy is not privileged: no capabilities, no devices, no published
+  port, a read-only root filesystem, and two read-only mounts (the scope file
+  and the platform package it runs from). It runs from `haibox/core`, which
+  has Python and the standard library.
+- `haibox container start` creates and starts the proxy before the runner and
+  removes it with the runner; `haibox engagement destroy` removes the proxy
+  and the egress segment.
+
+Two properties to keep in mind:
+
+- **A tool that ignores the proxy variables gets no egress.** That is the
+  intended failure mode, but it means a tool that does its own networking
+  (a raw socket, a non-HTTP protocol) cannot work through the proxy. The
+  proxy speaks HTTP and `CONNECT` only.
+- **The scope is the authority for what the proxy may reach.** A scope entry
+  that names the host's bridge address on the egress segment would authorise
+  host services reachable from there; keep such addresses out of the scope.
 
 ### What the scope file is not
 
@@ -526,7 +573,8 @@ runner has no route, so a tool that ignores the file fails, but the scope is not
 what stops it. Under `scoped` the scope addresses, exclusions and per-entry ports
 are compiled into the host policy, but that policy has only been exercised
 against a real kernel inside a private namespace, not against Docker, and
-`scoped` allows no external target at all.
+`scoped` allows no external target at all unless the egress proxy is
+enabled.
 
 ---
 

@@ -320,12 +320,26 @@ While the runtime exists, these invariants hold:
   parsed and verified per chain before a scoped runner is created, and a
   non-internal or host-gateway scoped network is refused. A scope with a host
   name is refused at creation time. Its limits, recorded in the ADR and in
-  `docs/verification-status.md`: **no external egress at all** (strictly more
-  restrictive than the scope file, never less), no policy gateway container (a
-  container cannot be the Docker IPAM gateway), no negative integration test
-  against a real Docker endpoint yet, and Docker's own `FORWARD`/`MASQUERADE`
+  `docs/verification-status.md`: no policy gateway container (a container
+  cannot be the Docker IPAM gateway), and Docker's own `FORWARD`/`MASQUERADE`
   rules for the same bridge are not yet proven unable to accept what the
   engagement table drops.
+
+  The scoped profile now has a controlled egress path (ADR-0013): a
+  scope-enforcing proxy in its own container. The proxy joins the internal
+  engagement network and, second, an *egress segment* — a plain bridge with a
+  default route that no runner joins. The runner keeps no route, gains
+  `HTTP_PROXY`/`HTTPS_PROXY` with an empty `NO_PROXY`, and every destination
+  the scope does not authorise is refused by the proxy before a socket is
+  opened; the loopback, link-local, and metadata ranges are refused whatever
+  the scope says. The proxy is not privileged and runs from `haibox/core` with
+  the platform's own matcher, so it enforces the same rules the CLI shows.
+  The limits: the egress path depends on the runner's tools honouring the
+  proxy variables (a tool that ignores them gets no egress, by design), a
+  scope entry that names the host's bridge address would authorise host
+  services reachable from the egress segment, and the end-to-end scoped
+  engagement has not been exercised on a real endpoint because creating a
+  scoped runner applies the host nftables policy, which needs root.
 - **Docker is root-equivalent.** The operator in the `docker` group can control
   the daemon. On Fedora the host is therefore inside the trust boundary. The
   optional VM or a dedicated server is the mitigation for hostile targets.

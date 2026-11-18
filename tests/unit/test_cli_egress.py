@@ -1,0 +1,139 @@
+"""The scoped egress proxy through the CLI.
+
+The proxy is a component of an engagement, so the CLI has to create it before
+the runner, point the runner at it, and take it down with the engagement.
+These tests use the fake runtime, so they need no Docker.
+"""
+
+from __future__ import annotations
+
+import pytest
+from typer.testing import CliRunner
+
+from haibox.paths import Paths
+from tests.conftest import TEST_GID, TEST_UID, invoke
+from tests.fakes import FakeRuntime
+
+
+@pytest.fixture
+def scoped_profile(paths: Paths) -> None:
+    """Write a scoped profile into the configuration directory."""
+
+    profiles = paths.config_dir / "profiles"
+    profiles.mkdir(parents=True, exist_ok=True)
+    (profiles / "scoped.yaml").write_text(
+        "api_version: haibox/v1\n"
+        "name: scoped\n"
+        "description: Scoped profile with the egress proxy.\n"
+        "image: haibox/core:0.1.0\n"
+        "status: active\n"
+        "network: scoped\n"
+        "resources:\n"
+        "  cpus: 1.0\n"
+        "  memory: 512m\n"
+        "  pids_limit: 128\n"
+        "capabilities: []\n"
+        "environment: {}\n",
+        encoding="utf-8",
+    )
+
+
+def _init(cli_runner: CliRunner, paths: Paths, *extra: str):
+    return invoke(
+        cli_runner,
+        paths,
+        "engagement",
+        "init",
+        "demo",
+        "--target",
+        "10.10.20.5",
+        "--allowed-port",
+        "443",
+        "--uid",
+        str(TEST_UID),
+        "--gid",
+        str(TEST_GID),
+        *extra,
+    )
+
+
+def test_the_proxy_is_refused_without_the_scoped_network(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    result = _init(cli_runner, paths, "--egress-proxy")
+    assert result.exit_code != 0
+    assert "scoped" in str(result.exception)
+
+
+def test_the_proxy_is_created_before_the_runner(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    result = _init(cli_runner, paths, "--egress-proxy", "--network", "scoped")
+    assert result.exit_code == 0, result.output
+
+    created = _init(cli_runner, paths, "--egress-proxy", "--network", "scoped")
+    assert created.exit_code != 0  # the engagement already exists
+
+    result = invoke(cli_runner, paths, "container", "create")
+    assert result.exit_code == 0, result.output
+
+    proxy_calls = cli.called("create_egress_proxy")
+    assert len(proxy_calls) == 1
+    spec = proxy_calls[0][0]
+    assert spec.name == "haibox-egress-demo"
+    assert spec.network == "haibox-demo-net"
+    assert spec.egress_network == "haibox-demo-net-egress"
+
+    # The proxy comes first: its container exists before the runner is made.
+    names = [call for call, _ in cli.calls]
+    assert names.index("create_egress_proxy") < names.index("create_container")
+    assert "egress_network_create" in names
+    assert "network_connect" in names
+
+
+def test_the_runner_is_pointed_at_the_proxy(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+
+    spec = cli.called("create_container")[0][0]
+    assert spec.environment["HTTP_PROXY"] == "http://haibox-egress-demo:3129"
+    assert spec.environment["HTTPS_PROXY"] == "http://haibox-egress-demo:3129"
+    assert spec.environment["NO_PROXY"] == ""
+    assert spec.environment["ALL_PROXY"] == ""
+
+
+def test_removing_the_runner_removes_the_proxy(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+
+    result = invoke(cli_runner, paths, "container", "rm", "--yes")
+    assert result.exit_code == 0, result.output
+    removed = [args[0] for call, args in cli.calls if call == "remove_container"]
+    assert "haibox-demo" in removed
+    assert "haibox-egress-demo" in removed
+
+
+def test_destroying_the_engagement_removes_the_segment(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+
+    result = invoke(cli_runner, paths, "engagement", "destroy", "--yes", "--force")
+    assert result.exit_code == 0, result.output
+    removed_networks = [args[0] for call, args in cli.calls if call == "egress_network_remove"]
+    assert "haibox-demo-net-egress" in removed_networks
+
+
+def test_an_engagement_without_the_proxy_has_no_proxy_variables(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    assert _init(cli_runner, paths).exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+    spec = cli.called("create_container")[0][0]
+    assert "HTTP_PROXY" not in spec.environment
+    assert not cli.called("create_egress_proxy")

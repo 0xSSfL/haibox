@@ -20,6 +20,7 @@ from haibox.engagement import EngagementManager
 from haibox.errors import EngagementError, ValidationError
 from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
+from haibox.runtime.egress_spec import EgressProxySpec
 
 engagement_app = typer.Typer(help="Create and manage engagements.")
 console = Console()
@@ -82,6 +83,22 @@ def engagement_init(
     allow_empty_scope: bool = typer.Option(
         False, "--allow-empty-scope", help="Create an engagement that denies all targets."
     ),
+    egress_proxy: bool = typer.Option(
+        False,
+        "--egress-proxy",
+        help=(
+            "Route the runner's outbound traffic through the scope-enforcing "
+            "egress proxy (needs a 'scoped' profile)."
+        ),
+    ),
+    egress_port: int = typer.Option(
+        3129, "--egress-port", help="Port the egress proxy listens on."
+    ),
+    network: str | None = typer.Option(
+        None,
+        "--network",
+        help="Override the profile network mode: isolated, scoped, or none.",
+    ),
     no_current: bool = typer.Option(False, "--no-current", help="Do not set as current."),
 ) -> None:
     """Create an engagement with a frozen runtime configuration."""
@@ -120,6 +137,9 @@ def engagement_init(
             notes=notes,
             healthcheck=healthcheck,
             workspace_quota=workspace_quota,
+            egress_proxy=egress_proxy,
+            egress_port=egress_port,
+            network_mode=network,
             set_current=not no_current,
         )
     except PydanticValidationError as exc:
@@ -258,6 +278,24 @@ def engagement_destroy(
             engagement=engagement.id,
             data={"name": container_name},
         )
+    if engagement.runtime.egress_proxy:
+        # The proxy and its segment carry a default route off the host, so
+        # they are removed with the engagement rather than left behind.
+        proxy = EgressProxySpec.from_engagement(engagement, obj.paths)
+        if runtime.inspect_container_optional(proxy.name) is not None:
+            runtime.remove_container(proxy.name, force=True)
+            obj.audit(
+                "egress_proxy.removed",
+                engagement=engagement.id,
+                data={"name": proxy.name},
+            )
+        if runtime.network_exists(proxy.egress_network):
+            runtime.egress_network_remove(proxy.egress_network, engagement.id)
+            obj.audit(
+                "network.removed",
+                engagement=engagement.id,
+                data={"name": proxy.egress_network},
+            )
     if network_name != "none" and runtime.network_exists(network_name):
         if not force:
             raise EngagementError(
