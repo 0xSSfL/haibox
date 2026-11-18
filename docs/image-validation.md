@@ -396,8 +396,10 @@ finding:
 - `libxml2` (CVE-2026-6653 CRITICAL, plus CVE-2026-74860, CVE-2026-86138,
   CVE-2026-86139, CVE-2026-86140, CVE-2026-86142, CVE-2026-86143, and
   CVE-2026-86144 as HIGH) was pulled by `smbclient` through
-  `libarchive13t64`. Its fix exists only in sid and forky
-  (`2.14.5+dfsg`, `2.15.4+dfsg`), never in trixie.
+  `libarchive13t64`. No fix exists in trixie; the tracker lists one in sid and
+  forky for each of them (`2.14.5+dfsg-0.1` for CVE-2026-6653,
+  `2.15.3+dfsg-1` for CVE-2026-74860, and `2.15.4+dfsg-1` for the other
+  six).
 
 The chains were removed instead of the findings being suppressed:
 
