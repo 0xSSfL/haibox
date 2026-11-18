@@ -33,12 +33,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from haibox.errors import ScopeError
-from haibox.scope import Scope, ScopeMatcher, load_scope
+from haibox.matching import ScopeRules, TargetMatcher
 
 #: Ranges a runner must never reach, whatever the scope says.
 _BLOCKED_NETWORKS = tuple(
@@ -93,6 +94,11 @@ def _is_blocked_address(host: str) -> str | None:
 class EgressPolicy:
     """Decide whether one destination may leave through the proxy.
 
+    The policy is built from :class:`haibox.matching.ScopeRules` rather than
+    from the platform scope model, so the proxy container can build the very
+    same policy from the on-disk scope file without the platform's
+    dependencies.  A scope object is accepted as well and converted.
+
     ``blocked_networks`` exists so a test can exercise the relay path; the
     default keeps the loopback, link-local, and metadata ranges out of reach
     whatever the scope says.
@@ -100,18 +106,34 @@ class EgressPolicy:
 
     def __init__(
         self,
-        scope: Scope,
+        rules: ScopeRules | object,
         blocked_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] | None = None,
     ) -> None:
-        self.scope = scope
-        self.matcher = ScopeMatcher(scope)
+        self.rules = (
+            rules
+            if isinstance(rules, ScopeRules)
+            else ScopeRules.from_scope(rules)
+        )
+        self.matcher = TargetMatcher(self.rules)
         self.blocked_networks = (
             _BLOCKED_NETWORKS if blocked_networks is None else tuple(blocked_networks)
         )
 
     @classmethod
     def from_file(cls, path: Path) -> EgressPolicy:
-        return cls(load_scope(path))
+        """Build the policy from the on-disk scope file.
+
+        The file is read without the platform's scope model, so this is the
+        path the proxy container uses.
+        """
+
+        if path.is_symlink():
+            raise ScopeError(f"scope file must not be a symbolic link: {path}")
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ScopeError(f"cannot read scope file {path}: {exc}") from exc
+        return cls(ScopeRules.from_mapping(raw))
 
     def _blocked(self, host: str) -> str | None:
         try:
