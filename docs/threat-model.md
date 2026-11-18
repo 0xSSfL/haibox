@@ -130,9 +130,19 @@ but on an excluded port, or a hostname that resolves outside scope.
   exclusions first, requires a port when `allowed_ports` is set, and treats a
   port-specific exclusion as covering a port-less target;
 - the scope file is mounted read-only so the runner cannot rewrite it;
-- scope checks are audited.
+- scope checks are audited;
+- the scope carries its authorisation (who, under which reference, for which
+  window) and is bound by hash to the engagement snapshot and to the
+  hash-chained audit log; a runner is refused when the file drifted, the
+  snapshot does not match, the binding is missing, or the window is closed
+  (ADR-0013);
+- `run` refuses unambiguous out-of-scope target literals in argv (IPs, CIDRs,
+  URLs, `address:port`) and exits 3; `--skip-scope-check` is an audited
+  opt-out, and every command records its scope decision in the command log.
 
-**Residual risk (high for the default profile):** the matcher is not wired into
+**Residual risk (high for the default profile):** the argv gate is advisory and
+cannot see targets supplied through stdin, a config file, a wordlist, a bare
+hostname, or a tool's own resolution logic. The matcher is not wired into
 the network layer for the default `isolated` profile. A runner on `isolated`
 cannot reach anything outside its bridge, so out-of-scope traffic is blocked
 structurally; but the scope is not what blocks it, and the platform still cannot
@@ -251,13 +261,20 @@ into a runner, or exposed through process arguments.
 **Current mitigations:**
 - secrets live in a host-only mode-0600 file;
 - the CLI never prints secret values;
-- audit redaction covers password/token/authorization/URL-userinfo patterns;
+- audit redaction covers password/token/authorization/URL-userinfo patterns,
+  and a flag with a separate value (`--password hunter2`) is redacted
+  positionally in the command log;
+- transcripts are opt-in, redacted host-side before storage, and only the
+  redacted copy survives in the workspace;
 - secrets are not in `RuntimeSettings.environment` unless a profile explicitly
   adds an environment variable (profiles cannot read the secret store).
 
 **Residual risk:** plaintext at rest; the operator account can read the file;
 a command that takes a secret on its command line can leak it to the process
-table or shell history. A separate trusted identity and a broker-mediated
+table or shell history. Redaction is pattern-based: a positional credential
+(`-u user:pass`) or a bespoke token format can survive a command log or a
+transcript, so a transcript must be treated as potentially sensitive even after
+redaction. A separate trusted identity and a broker-mediated
 secret injection path are planned (ADR-0002).
 
 ### T10. Evidence tampering or loss
@@ -270,7 +287,15 @@ symlink, or deletes the manifest.
 - SHA-256 manifests, files mode 0400, manifest mode 0600;
 - symlink sources and symlinked path components are rejected;
 - verification re-hashes files and detects writable files and symlinks;
-- copying uses a temporary file and `os.replace`, avoiding a TOCTOU window.
+- copying uses a temporary file and `os.replace`, avoiding a TOCTOU window;
+- every executed command is recorded in a hash-chained command log whose
+  entries are referenced by hash from the audit chain, so a file can be tied to
+  the command that produced it (ADR-0013);
+- evidence can reference its producing command, and the report marks a
+  reference that no longer resolves instead of hiding it;
+- pruning evidence is a dry run by default, and a deletion is audited with the
+  evidence id, hash, and size, so cleanup leaves a trace rather than a hole
+  (ADR-0014).
 
 **Residual risk:** a host user with write access can rewrite both the file and
 the manifest. This is tamper-evident, not tamper-proof. Off-VM, append-only
@@ -281,7 +306,10 @@ backup is required for real assurance.
 **Scenario:** an attacker edits or deletes audit entries to hide activity.
 
 **Current mitigations:** hash chain, mode 0600, `O_NOFOLLOW`, sequence
-validation, redaction before storage.
+validation, redaction before storage. The command log is a second chain, and
+`audit verify --engagement` requires each command entry to be referenced
+exactly once by the audit chain and each reference to resolve, so editing one
+side breaks a link the other detects.
 
 **Residual risk:** a host user can rewrite the entire chain. The log is not
 signed and is not shipped off-host. The future vault identity and remote
@@ -312,9 +340,11 @@ A compromised upstream at the pinned version is still possible.
 exhausts memory.
 
 **Current mitigations:** CPU, memory, and PID limits; log rotation; tmpfs size
-limits.
+limits; `engagement usage` reports the host-side footprint and `preflight`
+can fail over a configured workspace limit.
 
-**Residual risk:** no workspace disk quota; a runner can fill the host disk.
+**Residual risk:** no workspace disk quota is enforced; `usage` measures and
+reports, it does not cap, so a runner can still fill the host disk.
 Add a project quota or a dedicated volume with a quota before untrusted
 engagements.
 
@@ -344,7 +374,10 @@ overrides the context, or runs against an unintended endpoint.
 **Current mitigations:**
 - explicit engagement resolution and a current pointer;
 - managed labels and confirmation prompts;
-- `doctor` checks the endpoint policy;
+- `doctor` checks the endpoint policy, and `preflight` aggregates the endpoint,
+  scope binding and window, both hash chains, the stores, the image, and disk
+  space into one exit code;
+- `up` reuses the same validated paths instead of adding a shortcut;
 - the README and host review state the trust boundary and residual risk;
 - no automation changes the daemon, firewall, or unrelated workloads.
 

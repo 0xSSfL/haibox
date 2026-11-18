@@ -1,0 +1,112 @@
+# ADR-0014: Transcripts, findings, usage, and retention
+
+- Status: Accepted; implemented with unit coverage. Docker behaviour unverified.
+- Date: 2026-11-17
+- Related: ADR-0002 (host-only data), ADR-0013 (command log), ADR-0015 (image
+  inventory)
+
+## Context
+
+ADR-0013 made a command traceable. Four workflow gaps remained:
+
+1. Interactive output was not recorded anywhere, so the useful evidence from a
+   shell session was lost — while recording it naively would copy secrets into
+   a mounted directory.
+2. The report had explicit empty `Findings`, `Timeline`, and `Recommendations`
+   sections: a reader could not tell "nothing found" from "not implemented".
+3. There was no way to answer "what is this engagement using on disk?" or
+   "which old evidence can go?" without manual `du` and `rm`, and a manual `rm`
+   leaves no audit trace.
+4. Each readiness failure needed a different command to diagnose.
+
+## Decision
+
+### Transcripts are opt-in, redacted, and stored as evidence
+
+`run --transcript` and `shell --transcript` wrap the command with `script`
+inside the runner, writing to `/workspace/logs` (the only writable path). After
+the command ends, the host redacts the file in place, stores it as evidence
+tagged `transcript`, links it to the command that produced it, and leaves only
+the redacted copy in the workspace.
+
+- Off by default: a transcript can capture secrets.
+- `script -e` is required so the recorded command's exit code survives;
+  `script -c` is fed a `shlex`-quoted argv, never a concatenated shell string.
+- If `script` is missing from the image, the command runs unrecorded and the
+  operator is told, rather than the command failing for a missing recorder.
+- A capture failure is audited (`transcript.failed`) and does not fail the
+  command.
+
+### Findings are host-side records with traceable references
+
+`finding.json` (via `haibox.findings.FindingStore`) holds findings with a
+severity, a status, a free-text description and recommendation, a list of
+evidence ids, and at most one command id. The CLI refuses an evidence id or a
+command id that does not resolve at write time; a reference that becomes
+unresolved later is marked in the report instead of crashing it.
+
+The report now renders:
+
+- Findings sorted by severity, with the recommendation text;
+- a Timeline derived only from recorded timestamps (evidence `added_at`,
+  command-log `timestamp`, finding creation, audit events), capped at 200 rows,
+  and stating the cap;
+- `_No findings recorded._` / `_No activity recorded._` when the data is empty,
+  so an empty section is never ambiguous with an unimplemented one.
+
+The render no longer stamps the current time, so identical inputs produce
+identical Markdown.
+
+### Usage is measured; retention is a dry run unless applied
+
+`engagement usage` reports workspace, evidence, reports, and both logs, and can
+exit 1 over an optional `--max-workspace-gb`. It states plainly that no quota is
+enforced: a real quota needs XFS project quotas or Docker storage options, which
+this project does not configure on the host.
+
+`evidence prune --older-than DAYS` lists candidates by default. With `--apply`
+it requires confirmation and audits every deletion with the evidence id, hash,
+and size, so the chain records what left. An unparseable `added_at` is never a
+reason to delete.
+
+### One readiness command
+
+`preflight` aggregates the environment (endpoint, daemon, profiles, disk) and
+the engagement (scope entries, binding, window, audit chain, command log,
+evidence manifest, findings manifest, image, workspace, optional size limit)
+into one table and one exit code, with `--json` for scripts. `up` wraps
+resolve-or-create, optional build, start, and shell, through the same validated
+paths; it adds no privileged option.
+
+## Consequences
+
+- A report can show finding → evidence → command → timestamp, which is the
+  property that makes it reviewable.
+- Deleting evidence is auditable; "cleanup" no longer erases provenance
+  silently.
+- Transcript capture is available without making the default path leakier.
+- `preflight` is now the single command to run when something is not working.
+
+## Limits
+
+- Redaction is pattern-based. A secret in an unusual shape (a positional
+  `user:pass`, a bespoke token format) can survive a transcript.
+- A transcript is still a copy of tool output; it is untrusted data, and nothing
+  parses or executes it.
+- Usage is a snapshot, not a monitor, and it is not a quota.
+- Retention has no scheduled sweep; it is operator-invoked.
+- Timeline ordering uses recorded timestamps; a clock skew between the host and
+  a container shows up as ordering, not as an error.
+
+## Verification
+
+Unit tests cover script wrapping and quoting, idempotent redaction, evidence
+linking and tags, the missing-recorder path, unresolved-reference marking,
+severity ordering, empty-section wording, stale selection by age and tag,
+dry-run versus applied pruning with audit contents, usage totals and the
+over-limit exit, and the preflight aggregation including a deliberately corrupt
+findings manifest.
+
+**Not verified:** the `script` wrapper has not run inside a real image, so
+whether the shipped images contain `script` and whether `-e`/`-c` behave as
+expected on their util-linux version is unproven.

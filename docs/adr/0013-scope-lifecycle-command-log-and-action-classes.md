@@ -1,0 +1,134 @@
+# ADR-0013: Scope lifecycle, command log, and action classes
+
+- Status: Accepted; implemented in M2/M3 with unit coverage. Not yet exercised
+  against a real Docker endpoint; see *Verification*.
+- Date: 2026-11-17
+- Related: ADR-0002 (host-only data), ADR-0003 (scope enforcement layers),
+  ADR-0012 (scoped network enforcement), ADR-0014 (transcripts, findings,
+  retention)
+
+## Context
+
+Three gaps made the project's evidence weaker than its claims.
+
+1. **The scope had no lifecycle.** It was a target list with no record of who
+   authorised it, under which reference, for which window, and no way to tell a
+   reviewed scope from one edited afterwards. A swapped `scope.json` was
+   silently accepted by every read path.
+2. **The evidence manifest had no provenance.** It proves a file existed with a
+   given hash; it cannot say which authorised command produced it.
+3. **"Manual-first, never autonomous exploitation" was a slogan.** Nothing in
+   the execution path knew whether a command enumerated or exploited, so a
+   future AI broker had no policy primitive to enforce a ceiling against.
+
+The research that motivated this ADR is in
+`docs/superpowers/` and `haibox-research/docs/technical-comparison.md`
+(capability-level only; no third-party code was reused, and the Exegol family is
+licence-incompatible with a competing product).
+
+## Decision
+
+### 1. The scope carries its own authorisation and is bound to the audit chain
+
+`Scope` gains `engagement_id`, `authorized_by`, `authorization_ref`,
+`not_before`, `expires`, and `created_at`, all optional so existing
+engagements and unit fixtures keep loading.
+
+`compute_scope_hash` hashes the whole scope document (entries and lifecycle).
+The hash is recorded:
+
+- in the engagement snapshot (`Engagement.scope_hash`), which detects a
+  silently edited snapshot;
+- in the `engagement.created` and `engagement.scope_changed` audit entries,
+  which are hash-chained, and are therefore the authoritative copy.
+
+On every path that can start or drive a runner (`container create|start|
+restart`, `run`, `shell`, `up`), `EngagementManager.require_active_scope`
+fails closed when the mounted scope differs from the snapshot, when the hash
+differs from the audit chain, when the engagement predates binding, or when the
+window is not open.
+
+Read-only paths (`report`, `export`, `evidence`, `audit`) deliberately do not
+enforce the window: evidence must stay reachable after an engagement closes.
+
+`haibox scope binding` reports the state and exits 1; `haibox scope bind` is
+the explicit re-attestation path. It still refuses a file that no longer
+matches the snapshot, so a swapped scope must go through `scope edit`, which
+shows a diff.
+
+### 2. Every executed command is recorded twice
+
+`commands.jsonl` is an append-only, hash-chained log beside `audit.jsonl`. Each
+entry records the redacted argv, the action class, the scope decision, the exit
+code, the duration, and the container. Each entry is back-linked from a
+`command.executed` audit entry carrying the entry's id and hash.
+
+Only one direction of link is stored (audit → command) because storing the
+audit hash inside the command entry it describes would be circular.
+`audit verify --engagement` checks both chains and every link: each command
+must be referenced exactly once, and each reference must resolve.
+
+`redact_args` gained positional handling so `--password hunter2` redacts the
+separate value token; per-string redaction alone leaked it. A positional
+credential (`-u user:pass`) is still not detected — the helper errs toward
+over-redaction of flagged values, not toward parsing every tool's syntax.
+
+### 3. Action classes are declared, and `exploit` needs a human
+
+`ActionClass` is `read_only`, `enumerate`, `vulnerability_check`, `exploit`.
+`run` and `shell` take `--action-class` (default `enumerate`); `exploit`
+requires an explicit confirmation even when `--yes` is set globally, and the
+class is recorded in the command log. The manual lane may run any class; the
+future broker (M4) is expected to enforce a ceiling with the same primitive.
+
+### 4. argv target literals are gated, and the gate says what it cannot see
+
+`run` checks unambiguous target literals — IP addresses, CIDRs, URLs,
+`address:port` — against the scope and exits 3 on a violation. CIDRs need a
+containing allowed network and are denied by any intersecting exclusion. A bare
+hostname is ambiguous with a file name (`out.txt`), so it is never auto-checked.
+
+`--check-only` evaluates the gate without running anything;
+`--skip-scope-check` is an audited opt-out. This gate is advisory and
+deliberately narrow: the network layer (ADR-0012) is the control that does not
+depend on argv.
+
+## Consequences
+
+- A scope is now evidence: it names its author, its reference, its window, and
+  the exact content that was authorised.
+- A finding, an evidence file, and a command can be linked end to end
+  (ADR-0014), which is what makes a report defensible.
+- `exploit` is enforceable rather than aspirational.
+- The engagement snapshot gains two fields (`scope_hash`, `profile_hash`); old
+  engagements load with empty values and are refused at runtime until
+  re-attested with `scope bind`.
+- Fail-closed `require_active_scope` means an engagement created before this
+  change needs one explicit `haibox scope bind` before it can start a runner.
+  That is intentional and recorded in the user guide.
+
+## Limits
+
+- The binding proves *what* was authorised and detects silent edits; it does
+  not make the file tamper-proof. Anyone with write access to the host data
+  directory can re-attest. The audit chain records that re-attestation.
+- A scope file is a safety control, not legal authorisation.
+- The argv gate cannot see targets passed via stdin, a config file, a wordlist,
+  or a tool's own resolution logic.
+- `scope_hash` covers the scope document only, not the tool inventory or the
+  image digest; those are separate artifacts (ADR-0015).
+
+## Verification
+
+Unit tests (`make check`, 772 passed / 6 skipped, 2026-11-17) cover: creation
+stamping and audit recording; hash changes on entry and window edits; expired
+and not-yet-valid windows refused; tampered scope file and tampered snapshot
+refused; unbound legacy engagement refused then bound; bind refusing a drifted
+file and being idempotent; `validate_scope` preserving lifecycle fields; the
+command-log chain, tamper detection, duplicate and missing audit references;
+argv/CIDR gate cases including IPv6 and exclusions; exploit confirmation;
+`--check-only`; `--skip-scope-check`; `audit verify` covering the command log.
+
+**Not verified:** none of this has run against a real Docker endpoint. The
+gates are exercised through the fake runtime, and no integration test asserts
+them yet. Do not describe scope enforcement as proven on a real endpoint.
