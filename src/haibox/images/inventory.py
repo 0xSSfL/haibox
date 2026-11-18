@@ -108,7 +108,17 @@ def compare_inventories(expected: Inventory, observed: Inventory) -> InventoryDe
 
 
 def parse_version_output(tool: ImageTool, output: str) -> bool:
-    """Check for the exact pin in untrusted verify output."""
+    """Check for the exact pin in untrusted verify output.
+
+    Tools opt in with ``verify_version`` because ``verify`` is a liveness probe
+    for most of the catalog (``command -v whois``, ``test -x /usr/bin/dirb``)
+    and its output cannot carry a version.  Failing those would turn a healthy
+    image into a drift report, so the absence of an opt-in means "nothing to
+    assert" rather than "assert nothing".
+    """
+
+    if not tool.verify_version:
+        return True
     version = tool.version
     if not re.match(r"v?[0-9]", version):
         return True

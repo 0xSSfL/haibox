@@ -54,6 +54,7 @@ def test_inventory_shape_and_canonical_digests() -> None:
         "licence": "",
         "install_path": "",
         "verify": "alpha --version",
+        "verify_version": False,
     }
     assert [tool["name"] for tool in payload["tools"]] == ["alpha", "zebra"]
     for digest, content in (
@@ -109,9 +110,20 @@ def test_compare_inventories_uses_only_tool_name_and_version() -> None:
     ],
 )
 def test_parse_version_output(pin: str, output: str, matched: bool) -> None:
-    assert parse_version_output(_tool("example").model_copy(update={"version": pin}), output) is (
-        matched
-    )
+    tool = _tool("example").model_copy(update={"version": pin, "verify_version": True})
+    assert parse_version_output(tool, output) is matched
+
+
+def test_a_tool_that_does_not_opt_in_is_not_checked() -> None:
+    # ``command -v`` prints a path, so a liveness probe must not be a failure.
+    tool = ImageTool(name="whois", version="1.0.0", verify="command -v whois")
+    assert parse_version_output(tool, "/usr/bin/whois\n") is True
+
+
+def test_every_catalog_tool_defaults_to_no_version_assertion() -> None:
+    manifest = ImageCatalog().load("web-security")
+    assert manifest.tools
+    assert not any(tool.verify_version for tool in manifest.tools)
 
 
 @pytest.mark.parametrize(
@@ -175,7 +187,9 @@ def test_cli_inventory_refuses_symlink(cli_runner, paths, cli, tmp_path) -> None
 def test_cli_verify_attributes_drift_to_the_correct_tool(
     cli_runner, paths: Paths, cli: FakeRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    manifest = _manifest(_tool("alpha"), _tool("beta", "v1.0.0"))
+    alpha = _tool("alpha").model_copy(update={"verify_version": True})
+    beta = _tool("beta", "v1.0.0").model_copy(update={"verify_version": True})
+    manifest = _manifest(alpha, beta)
     monkeypatch.setattr("haibox.cli.image_cmd.ImageCatalog.load", lambda *_: manifest)
     verify_id = UUID(int=0)
     monkeypatch.setattr("haibox.images.verify.uuid4", lambda: verify_id)

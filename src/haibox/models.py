@@ -442,6 +442,11 @@ class ImageTool(StrictModel):
     name: str
     version: str
     verify: str
+    # Most ``verify`` commands are liveness probes (``command -v``, ``test -x``)
+    # and cannot print a version, so the version assertion is opt-in per tool
+    # and must be enabled only after a real ``image verify`` run showed the pin
+    # in the output.
+    verify_version: bool = False
     source: str = ""
     checksum: str = ""
     licence: str = ""
