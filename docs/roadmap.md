@@ -67,8 +67,11 @@ are recorded in
 verification tasks are complete; the remaining scan gate blocker is dependency
 remediation (newer Debian packages and newer pinned Go tool releases).
 
-No CRITICAL finding survives in any catalog image. The four groups that carried
-them were resolved by rebuilding, not by suppressing the advisories:
+Trivy reports no CRITICAL finding in any catalog image; Grype's severity
+mapping rates the same Debian OS advisories Critical (28 matches per image),
+which is a difference in severity mapping over one OS population, not new
+exposure. The four groups that carried the Trivy CRITICAL findings were
+resolved by rebuilding, not by suppressing the advisories:
 
 - `CVE-2026-118264` in `github.com/labstack/echo/v4` inside `dalfox`
   (`v4.15.2`, fixed `4.16.1` in `web-security`, `osint`, `full`) — **resolved

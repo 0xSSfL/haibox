@@ -29,7 +29,8 @@ Linux; a VM is optional, not a requirement.
 > VPN traffic routing, a VPN kill switch, and AI integration are not available
 > yet. GUI forwarding is not implemented; an internal Xpra proof of concept is
 > not a supported command or feature. Current image scans contain unresolved
-> HIGH findings (no CRITICAL finding remains in any catalog image). See the
+> HIGH findings (Trivy reports no CRITICAL finding in any catalog image; Grype's
+> severity mapping rates the same Debian advisories Critical). See the
 > [current limits](#security-and-current-limits)
 > before running target-facing work.
 
@@ -202,7 +203,7 @@ escape or a substitute for authorization**. The Docker host remains trusted.
 | VPN | Profile storage and gateway lifecycle code exist, but the gateway image has not been built. Runner routing and the kill switch are not implemented. |
 | AI | The restricted Docker broker and AI adapter are not implemented. Manual use does not require AI. |
 | GUI / desktop | The `haibox gui start\|attach\|stop\|status` commands exist and refuse to run while the GUI image is experimental, so there is no supported native-window feature. A Fedora 44 X11 and headless-Wayland Xpra readiness prototype is documented in [verification status](docs/verification-status.md); its disposable image is not catalog material and its scan gate stays closed (Trivy rejects Fedora as unsupported, Grype reports 4 CRITICAL and 61 HIGH), Wayland input is unverified, and no other Linux distribution is supported. The separate catalog image `haibox/gui:0.1.0` (Fedora 46) is green under the Grype fallback with 0 HIGH and 0 CRITICAL, but it is experimental and no GUI command is enabled for it. The prototype was re-run against real Docker on 2026-11-12: fail-closed scope and network preflight, exact network-membership checks, credential rotation and removal, and a verified session replacement that refuses to touch the runtime, the credential, or the server until the previous Xpra server is confirmed terminated. |
-| Image security | Unresolved Debian dependency vulnerabilities keep the scan gate open. No catalog image carries a CRITICAL finding any more, and none of the remaining HIGH findings has a fix in the trixie-security snapshot the catalog pins; 24 or 25 of the 41–43 distinct advisories in each image are fixed only in sid or forky, which the catalog does not build from, and the rest have no applicable fix. |
+| Image security | Unresolved Debian dependency vulnerabilities keep the scan gate open. Trivy reports no CRITICAL finding in any catalog image any more (Grype's severity mapping rates the same Debian advisories Critical, which is a difference in severity mapping over one OS population), and none of the remaining HIGH findings has a fix in the trixie-security snapshot the catalog pins; 24 or 25 of the 41–43 distinct advisories in each image are fixed only in sid or forky, which the catalog does not build from, and the rest have no applicable fix. |
 | Secrets and records | Secrets are plaintext at rest with file permissions. Hashes and audit chains are not tamper-proof against a trusted host user or administrator. |
 
 Use HAIBOX only on systems you own or have explicit permission to assess.

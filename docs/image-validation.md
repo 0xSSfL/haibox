@@ -469,8 +469,12 @@ pinned tools.
 | Scoped secret suppressions | 0 | 0 | 25 removed (0 remaining) | 0 | 25 removed (0 remaining) | 25 removed (0 remaining) |
 | Gate status | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) |
 
-No catalog image carries a CRITICAL finding any more, and Trivy reports no
-language-package finding at HIGH/CRITICAL in any image. Every remaining HIGH
+Trivy reports no CRITICAL finding in any catalog image any more, and Trivy
+reports no language-package finding at HIGH/CRITICAL in any image. Grype's
+severity mapping rates the same Debian OS advisories Critical (28 matches per
+image: the eight `libcurl` advisories across three packages and CVE-2026-19445
+across the four `python3.13` packages), so the difference is the databases'
+severity mapping over one OS population, not new exposure. Every remaining HIGH
 finding is a Debian OS package whose advisory is open in the trixie-security
 snapshot the catalog pins, so every gate status stays open on dependency debt
 alone.
