@@ -12,7 +12,7 @@ capabilities: []
 environment: {}
 tools:
   - impacket
-  - smbclient
+  - smbclient.py
   - ldapsearch
   - kinit
   - nmap

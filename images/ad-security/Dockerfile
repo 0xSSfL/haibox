@@ -18,15 +18,19 @@ ARG IMPACKET_VERSION
 ENV PIPX_HOME=/opt/pipx \
     PIPX_BIN_DIR=/usr/local/bin
 
+# samba-common-bin and smbclient are intentionally absent. samba-libs pulls
+# libldb2 (liblmdb0: three CRITICAL findings with no fixed Debian version) and
+# smbclient pulls libarchive13t64 (libxml2: CVE-2026-6653 CRITICAL, fixed only
+# in sid/forky). Impacket, installed below, provides the SMB client used for
+# AD assessment (smbclient.py, net.py). The replacement and the
+# trade-off are recorded in docs/image-validation.md.
 RUN set -eux; \
     apt-get -o Acquire::Retries=5 update; \
     apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         krb5-user \
         ldap-utils \
         libsasl2-modules-gssapi-mit \
-        pipx \
-        samba-common-bin \
-        smbclient; \
+        pipx; \
     rm -rf /var/lib/apt/lists/*
 
 RUN set -eux; \
