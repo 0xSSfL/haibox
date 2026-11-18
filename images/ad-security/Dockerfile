@@ -22,7 +22,7 @@ ENV PIPX_HOME=/opt/pipx \
 # libldb2 (liblmdb0: three CRITICAL findings with no fixed Debian version) and
 # smbclient pulls libarchive13t64 (libxml2: CVE-2026-6653 CRITICAL, fixed only
 # in sid/forky). Impacket, installed below, provides the SMB client used for
-# AD assessment (smbclient.py, net.py, rpclient.py). The replacement and the
+# AD assessment (smbclient.py, net.py). The replacement and the
 # trade-off are recorded in docs/image-validation.md.
 RUN set -eux; \
     apt-get -o Acquire::Retries=5 update; \

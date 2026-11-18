@@ -403,7 +403,7 @@ The chains were removed instead of the findings being suppressed:
   `bind9-libs` pulls both.
 - `ad-security` and `full` drop `samba-common-bin` and `smbclient`. SMB
   assessment is covered by Impacket, which the images already install
-  (`smbclient.py`, `net.py`, `rpclient.py`). `samba-common-bin` also brought
+  (`smbclient.py`, `net.py`). `samba-common-bin` also brought
   `libcups2t64` (2 HIGH) and its `libncurses6` dependency (1 HIGH).
 - `web-security` drops the vendored `dirsearch` native Rust tree. The optional
   native engine needs CPython 3.14 (the image ships 3.13) and a Rust
@@ -435,8 +435,9 @@ whose advisory is still `open` in the trixie-security snapshot the catalog
 pins. Per image, 41–43 distinct advisories remain: 24 or 25 of them have a fix
 in sid or forky only — releases the catalog does not build from — and the
 remaining 17 or 18 have no fix recorded in any Debian release. The 2026-11-17
-snapshot carries the same package versions as 2026-11-08, so no newer trixie
-snapshot removes more. The base layer is the bulk of the residue: the
+snapshot carries the same versions as 2026-11-08 for all 44 packages
+implicated in the remaining findings (checked in both trixie main and
+trixie-security), so a newer triage snapshot removes none of them either. The base layer is the bulk of the residue: the
 `debian:13-slim` digest carried 49 HIGH findings in the 2026-11-09 scan, of
 which only `apt` CVE-2026-109518 and `zlib` CVE-2026-85091 had a fix inside
 trixie, and the images' own package upgrade already carried both fixes.

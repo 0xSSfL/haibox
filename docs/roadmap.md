@@ -47,7 +47,7 @@ Delivered:
 - [x] add the full CLI/TUI/colour/JSON/confirmation surface;
 - [x] build and scan every catalog image variant (`core`, `network-security`,
       `web-security`, `ad-security`, `osint`, `full`);
-- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian fixes; the last CRITICAL findings and every language-package finding were removed on 2026-11-17, and none of the remaining HIGH advisories has a fix in the trixie-security snapshot the catalog pins);
+- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian fixes; the last CRITICAL findings and every language-package finding at HIGH/CRITICAL were removed on 2026-11-17 — the MEDIUM and UNKNOWN Go findings remain and are tracked separately — and none of the remaining HIGH advisories has a fix in the trixie-security snapshot the catalog pins);
 - [ ] optionally repeat on the KVM VM or dedicated server.
 
 **Exit criteria:** met for runtime verification; image digest and scan reports
@@ -101,10 +101,12 @@ are in [`image-catalog.md`](image-catalog.md); they are analysed in
 [`vulnerability-risk-register.md`](vulnerability-risk-register.md) and are not
 suppressed.
 
-The 2026-11-17 rebuild removed the last language-package findings (the
-`dirsearch` native Rust tree, which could never be built in the image) and
-every CRITICAL finding. The six catalog images now report 144, 146, 145, 214,
-145, and 217 HIGH findings with 0 CRITICAL each, all Debian packages.
+The 2026-11-17 rebuild removed the last language-package findings at
+HIGH/CRITICAL (the `dirsearch` native Rust tree, which could never be built in
+the image) and every CRITICAL finding. The MEDIUM and UNKNOWN Go findings
+remain and are tracked in the risk register; they do not count towards the
+gate. The six catalog images now report 144, 146, 145, 214, 145, and 217 HIGH
+findings with 0 CRITICAL each, all Debian packages.
 
 ## M2 — Scope enforcement and trusted storage (current)
 
