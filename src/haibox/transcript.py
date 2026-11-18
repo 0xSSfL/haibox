@@ -6,9 +6,12 @@ secret into a mounted directory, so capture is opt-in and the stored bytes are
 redacted.
 
 The transcript is written inside the runner to ``/workspace/logs`` (the only
-writable path) and is therefore **runner-controlled data**.  The host never
-follows a link out of that directory, never rewrites the inode in place, and
-never reopens the path after reading it:
+writable path) and is therefore **runner-controlled data** — both the file and
+the directory that holds it. The host therefore opens the directory itself with
+``O_NOFOLLOW|O_DIRECTORY`` and does everything else relative to that descriptor:
+the file read, the stale-file sweep, and the unlink. It never follows a link out
+of that directory, never rewrites an inode in place, and never reopens the path
+after reading it:
 
 1. read the file through a no-follow descriptor and require a regular file;
 2. redact the bytes in memory;
@@ -22,6 +25,8 @@ command that produced it.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
 import shlex
 import stat
@@ -77,7 +82,65 @@ def wrap_interactive(path: str, shell: str = "/bin/bash") -> list[str]:
     return ["script", "-q", "-e", "-c", shell, path]
 
 
-def read_untrusted(path: Path, *, max_bytes: int = MAX_TRANSCRIPT_BYTES) -> bytes:
+def _unlink_entry(path: Path) -> bool:
+    """Remove a directory entry without touching whatever it points at."""
+
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+    return True
+
+
+def open_log_dir(workspace: Path) -> int:
+    """Open (creating it if needed) the workspace log directory, no-follow.
+
+    ``workspace/logs`` is runner-writable, so it can be replaced by a symlink
+    between two commands. Opening it by path and then calling ``chmod`` or
+    ``iterdir`` would act on the link target. The entry is removed and recreated
+    instead, and the returned descriptor is the only handle used afterwards.
+
+    The caller owns the descriptor and must close it.
+    """
+
+    workspace.mkdir(parents=True, exist_ok=True)
+    path = workspace / "logs"
+    flags = os.O_RDONLY
+    if hasattr(os, "O_DIRECTORY"):
+        flags |= os.O_DIRECTORY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    for _ in range(3):
+        try:
+            # os.mkdir is deliberate: the following open() is no-follow, and a
+            # path helper would hide the fact that this entry is untrusted.
+            os.mkdir(path, 0o700)  # noqa: PTH102
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise EvidenceError(f"cannot create the log directory: {exc}") from exc
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            # A link or plain file planted by the runner: drop the entry (never
+            # its target) and try to create a real directory.
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR) and _unlink_entry(path):
+                continue
+            raise EvidenceError(f"cannot open the log directory: {exc}") from exc
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, 0o700)
+        return fd
+    raise EvidenceError("cannot open the log directory: it is not a directory")
+
+
+def read_untrusted(
+    source: str | os.PathLike[str],
+    *,
+    dir_fd: int | None = None,
+    max_bytes: int = MAX_TRANSCRIPT_BYTES,
+) -> bytes:
     """Read a runner-writable file without following links or blocking."""
 
     flags = os.O_RDONLY
@@ -86,9 +149,9 @@ def read_untrusted(path: Path, *, max_bytes: int = MAX_TRANSCRIPT_BYTES) -> byte
     if hasattr(os, "O_NONBLOCK"):
         flags |= os.O_NONBLOCK
     try:
-        fd = os.open(path, flags)
+        fd = os.open(source, flags, dir_fd=dir_fd)
     except OSError as exc:
-        raise EvidenceError(f"cannot open transcript {path}: {exc}") from exc
+        raise EvidenceError(f"cannot open transcript {source}: {exc}") from exc
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -144,50 +207,59 @@ def _remove(path: Path) -> bool:
 TRANSCRIPT_PREFIXES = ("run-", "shell-", "session-")
 
 
-def purge_stale(log_dir: Path, *, older_than_hours: int = 24, now: float | None = None) -> int:
+def purge_stale(dir_fd: int, *, older_than_hours: int = 24, now: float | None = None) -> int:
     """Delete transcripts left behind by an interrupted session.
 
     A raw transcript normally disappears as soon as the command ends.  If the
     host process is killed mid-session the file survives in the workspace, so
     the next capture removes leftovers older than the cutoff.  Only names this
-    module generates are considered, and only regular files are unlinked.
+    module generates are considered, only regular files are unlinked, and every
+    lookup is relative to the already-open directory.
     """
 
     cutoff = (now if now is not None else time.time()) - older_than_hours * 3600
     removed = 0
     try:
-        candidates = list(log_dir.iterdir())
+        names = os.listdir(dir_fd)
     except OSError:
         return 0
-    for candidate in candidates:
-        if not candidate.name.endswith(".log"):
-            continue
-        if not candidate.name.startswith(TRANSCRIPT_PREFIXES):
+    for name in names:
+        if not name.endswith(".log") or not name.startswith(TRANSCRIPT_PREFIXES):
             continue
         try:
-            info = candidate.lstat()
+            info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
         except OSError:
             continue
         if not stat.S_ISREG(info.st_mode) or info.st_mtime > cutoff:
             continue
-        if _remove(candidate):
-            removed += 1
+        try:
+            os.unlink(name, dir_fd=dir_fd)
+        except OSError:
+            continue
+        removed += 1
     return removed
 
 
 def capture(
     store: EvidenceStore,
-    source: Path,
+    name: str,
     *,
+    dir_fd: int,
     command_id: str = "",
 ) -> TranscriptResult:
-    """Read, redact, store, and remove a captured transcript."""
+    """Read, redact, store, and remove a captured transcript.
 
-    name = source.name
+    ``name`` is resolved relative to ``dir_fd``, the already-verified log
+    directory, so the runner cannot redirect the host to another directory
+    between the check and the read.
+    """
+
+    # The caller passes a bare name; a path would escape the descriptor.
+    name = name.rsplit("/", 1)[-1]
     data: bytes | None = None
     error: str | None = None
     try:
-        data = read_untrusted(source)
+        data = read_untrusted(name, dir_fd=dir_fd)
     except (OSError, EvidenceError) as exc:
         error = str(exc)
     evidence: EvidenceEntry | None = None
@@ -204,7 +276,13 @@ def capture(
             )
         except (OSError, EvidenceError) as exc:
             error = str(exc)
-    removed = _remove(source)
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+        removed = True
+    except FileNotFoundError:
+        removed = False
+    except OSError:
+        removed = False
     if error is None and evidence is None:
         error = "transcript was not stored"
     return TranscriptResult(

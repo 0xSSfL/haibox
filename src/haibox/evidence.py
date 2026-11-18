@@ -195,57 +195,20 @@ class EvidenceStore:
                     os.fsync(destination_handle.fileno())
             temp.chmod(0o400)
             digest = sha256_file(temp)
-            size = temp.stat().st_size
         except OSError as exc:
             if temp is not None:
                 temp.unlink(missing_ok=True)
             raise EvidenceError(f"cannot copy evidence: {exc}") from exc
         if temp is None:
             raise EvidenceError("cannot copy evidence")
-
-        stamp = iso_now().replace("-", "").replace(":", "").replace(".", "")
-        stamp = stamp[:15] + "Z"
-        safe_name = _SAFE_NAME_RE.sub("_", resolved.name)[:80] or "evidence"
-        evidence_id = ""
-        stored_name = ""
-        destination: Path | None = None
-        for _ in range(5):
-            evidence_id = f"ev-{stamp}-{digest[:8]}-{token_hex(3)}"
-            stored_name = f"{evidence_id}-{safe_name}"
-            candidate = self.root / stored_name
-            if not candidate.exists() and not candidate.is_symlink():
-                destination = candidate
-                break
-        if destination is None:
-            temp.unlink(missing_ok=True)
-            raise EvidenceError("could not allocate a unique evidence id")
-
-        try:
-            temp.replace(destination)
-        except OSError as exc:
-            temp.unlink(missing_ok=True)
-            raise EvidenceError(f"cannot store evidence: {exc}") from exc
-
-        entry = EvidenceEntry(
-            id=evidence_id,
+        return self._commit(
+            temp,
             original_name=resolved.name,
-            stored_name=stored_name,
-            sha256=digest,
-            size=size,
-            added_at=iso_now(),
+            digest=digest,
             note=note,
-            tags=sorted(set(tags or [])),
-            command_id=command_id.strip(),
+            tags=tags,
+            command_id=command_id,
         )
-        payload = self._load()
-        payload["entries"].append(entry.to_dict())
-        try:
-            self._write(payload)
-        except EvidenceError:
-            destination.unlink(missing_ok=True)
-            raise
-        return entry
-
 
     def _commit(
         self,

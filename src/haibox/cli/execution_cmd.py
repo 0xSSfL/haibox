@@ -15,8 +15,9 @@ entry that carries its hash.  Both are host-only data.
 from __future__ import annotations
 
 import contextlib
+import os
 import time
-from pathlib import Path
+from collections.abc import Iterator
 from typing import Any
 
 import typer
@@ -26,7 +27,7 @@ from haibox.cli.container_cmd import _ensure_running
 from haibox.cli.context import AppContext, get_context
 from haibox.commandlog import CommandLog
 from haibox.engagement import EngagementManager
-from haibox.errors import ScopeDeniedError
+from haibox.errors import HAIBOXError, ScopeDeniedError
 from haibox.evidence import EvidenceStore
 from haibox.models import ActionClass, Engagement
 from haibox.runtime.base import ContainerRuntime
@@ -36,6 +37,7 @@ from haibox.transcript import (
 )
 from haibox.transcript import (
     container_path,
+    open_log_dir,
     purge_stale,
     transcript_name,
     wrap_argv,
@@ -108,17 +110,21 @@ def _record(
     return entry.id
 
 
-def _log_dir(obj: AppContext, engagement: Engagement) -> Path:
-    """Create the workspace log directory before the recorder needs it."""
+@contextlib.contextmanager
+def _log_dir(obj: AppContext, engagement: Engagement) -> Iterator[int]:
+    """Open the workspace log directory before the recorder needs it.
 
-    log_dir = obj.paths.workspace_dir(engagement.id) / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    log_dir.chmod(0o700)
-    # An interrupted session leaves its raw transcript behind; clear the stale
-    # ones before a new recording starts.
-    with contextlib.suppress(OSError):
-        purge_stale(log_dir)
-    return log_dir
+    The directory is runner-writable, so it is opened no-follow and every later
+    operation (stale sweep, read, unlink) is relative to this descriptor.
+    """
+
+    fd = open_log_dir(obj.paths.workspace_dir(engagement.id))
+    try:
+        with contextlib.suppress(OSError):
+            purge_stale(fd)
+        yield fd
+    finally:
+        os.close(fd)
 
 
 def _recorder_available(runtime: ContainerRuntime, container: str) -> bool:
@@ -133,21 +139,33 @@ def _recorder_available(runtime: ContainerRuntime, container: str) -> bool:
     return result.exit_code == 0
 
 
+def _prepare_log_dir(obj: AppContext, engagement: Engagement) -> bool:
+    """Create and sweep the log directory before the recorder runs."""
+
+    try:
+        with _log_dir(obj, engagement):
+            return True
+    except HAIBOXError as exc:
+        ui.warn(f"cannot prepare the log directory: {exc}")
+        return False
+
+
 def _capture_transcript(
     obj: AppContext, engagement: Engagement, name: str, command_id: str
 ) -> None:
     """Redact, store, and audit a captured transcript."""
 
     try:
-        log_dir = _log_dir(obj, engagement)
-    except OSError as exc:
-        ui.warn(f"cannot prepare the log directory: {exc}")
+        with _log_dir(obj, engagement) as dir_fd:
+            result = capture_transcript(
+                EvidenceStore(obj.paths.evidence_dir(engagement.id)),
+                name,
+                dir_fd=dir_fd,
+                command_id=command_id,
+            )
+    except (OSError, HAIBOXError) as exc:
+        ui.warn(f"cannot capture the transcript: {exc}")
         return
-    result = capture_transcript(
-        EvidenceStore(obj.paths.evidence_dir(engagement.id)),
-        log_dir / name,
-        command_id=command_id,
-    )
     if result.error or result.evidence is None:
         obj.audit(
             "transcript.failed",
@@ -254,16 +272,11 @@ def shell(
         data={"container": name, "transcript": transcript},
     )
     capture_name = ""
-    if transcript:
-        try:
-            _log_dir(obj, engagement)
-        except OSError as exc:
-            ui.warn(f"cannot prepare the log directory: {exc}")
+    if transcript and _prepare_log_dir(obj, engagement):
+        if _recorder_available(runtime, name):
+            capture_name = transcript_name("shell")
         else:
-            if _recorder_available(runtime, name):
-                capture_name = transcript_name("shell")
-            else:
-                ui.warn("'script' is unavailable in the runner; the session is not recorded")
+            ui.warn("'script' is unavailable in the runner; the session is not recorded")
     obj.audit(
         "command.started",
         engagement=engagement.id,
@@ -383,16 +396,11 @@ def run(
             "refusing to run: the engagement scope changed after the gate was evaluated"
         )
     capture_name = ""
-    if transcript:
-        try:
-            _log_dir(obj, engagement)
-        except OSError as exc:
-            ui.warn(f"cannot prepare the log directory: {exc}")
+    if transcript and _prepare_log_dir(obj, engagement):
+        if _recorder_available(runtime, name):
+            capture_name = transcript_name("run")
         else:
-            if _recorder_available(runtime, name):
-                capture_name = transcript_name("run")
-            else:
-                ui.warn("'script' is unavailable in the runner; the command is not recorded")
+            ui.warn("'script' is unavailable in the runner; the command is not recorded")
     obj.audit(
         "command.started",
         engagement=engagement.id,

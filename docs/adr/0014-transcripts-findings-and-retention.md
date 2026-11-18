@@ -29,14 +29,17 @@ file is runner-controlled data: the runner can replace it with a link to any
 host path the mount reaches. The host therefore treats it as untrusted input
 rather than as a file to fix up:
 
-1. read it through a no-follow descriptor and require a regular file;
+0. open the log *directory* no-follow (removing and recreating a planted link
+   entry, never its target), and keep that descriptor for every later step;
+1. read the file relative to that descriptor through a no-follow open, and
+   require a regular file;
 2. redact the bytes in memory;
 3. store exactly those bytes with `EvidenceStore.add_bytes`, tagged
    `transcript` and linked to the command;
-4. unlink the workspace entry.
+4. unlink the workspace entry relative to the same descriptor.
 
-Nothing rewrites the workspace inode, nothing reopens the path after the read,
-and the raw transcript does not survive the session at all. A planted link is
+Nothing rewrites the workspace inode, nothing reopens a path after the read, and
+no step is taken relative to a path the runner can swap between calls. A planted link is
 removed (its directory entry, not its target) and `transcript.failed` says why.
 
 - Off by default: a transcript can capture secrets.
@@ -50,8 +53,8 @@ removed (its directory entry, not its target) and `transcript.failed` says why.
 - A capture failure is audited (`transcript.failed`) and does not fail the
   command.
 - If the host process is killed mid-session the raw file survives in the
-  workspace; the next capture purges leftovers older than 24 hours (only names
-  this module generates, only regular files). Until then the runner and the
+  workspace; the next capture purges leftovers older than 24 hours through the
+  directory descriptor (only names this module generates, only regular files). Until then the runner and the
   host can both read it, which is the residual window this design accepts.
 
 ### Findings are host-side records with traceable references

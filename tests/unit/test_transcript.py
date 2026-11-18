@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from haibox.runtime.base import ExecResult
 from haibox.transcript import (
     capture,
     container_path,
+    open_log_dir,
     purge_stale,
     read_untrusted,
     redact_bytes,
@@ -125,6 +127,22 @@ def test_read_untrusted_refuses_a_symlink(tmp_path: Path) -> None:
     assert target.read_text(encoding="utf-8") == "host data"
 
 
+def test_read_untrusted_refuses_a_symlink_inside_the_log_directory(tmp_path: Path) -> None:
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    vhost = tmp_path / "host-file"
+    vhost.write_text("host data", encoding="utf-8")
+    (log_dir / "session.log").symlink_to(vhost)
+    fd = open_log_dir(tmp_path)
+
+    try:
+        with pytest.raises(Exception, match="cannot open transcript"):
+            read_untrusted("session.log", dir_fd=fd)
+    finally:
+        os.close(fd)
+    assert vhost.read_text(encoding="utf-8") == "host data"
+
+
 def test_read_untrusted_refuses_a_directory(tmp_path: Path) -> None:
     directory = tmp_path / "session.log"
     directory.mkdir()
@@ -141,14 +159,43 @@ def test_read_untrusted_refuses_an_oversized_file(tmp_path: Path) -> None:
         read_untrusted(path, max_bytes=16)
 
 
+def test_open_log_dir_replaces_a_planted_link_without_touching_its_target(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    host_dir = tmp_path / "host-dir"
+    host_dir.mkdir(mode=0o755)
+    (host_dir / "keep.me").write_text("host data", encoding="utf-8")
+    (workspace / "logs").symlink_to(host_dir)
+
+    fd = open_log_dir(workspace)
+
+    try:
+        assert stat.S_ISDIR(os.fstat(fd).st_mode)
+        assert os.fstat(fd).st_mode & 0o777 == 0o700
+        # Listing through the descriptor proves the descriptor names the new
+        # empty directory, not the host directory it pointed at before.
+        assert os.listdir(fd) == []  # noqa: PTH208
+    finally:
+        os.close(fd)
+    assert not (workspace / "logs").is_symlink()
+    # The link target keeps its contents and its permissions.
+    assert (host_dir / "keep.me").read_text(encoding="utf-8") == "host data"
+    assert host_dir.stat().st_mode & 0o777 == 0o755
+
+
 def test_capture_redacts_stores_and_removes_the_workspace_copy(tmp_path: Path) -> None:
     log_dir = tmp_path / "workspace" / "logs"
     log_dir.mkdir(parents=True)
-    source = log_dir / "session.log"
-    source.write_text("curl --token s3cr3t\n", encoding="utf-8")
+    (log_dir / "session.log").write_text("curl --token s3cr3t\n", encoding="utf-8")
     store = EvidenceStore(tmp_path / "evidence")
+    fd = open_log_dir(tmp_path / "workspace")
 
-    result = capture(store, source, command_id="cmd-000002-deadbeef")
+    try:
+        result = capture(store, "session.log", dir_fd=fd, command_id="cmd-000002-deadbeef")
+    finally:
+        os.close(fd)
 
     assert result.error is None
     assert result.evidence is not None
@@ -156,7 +203,7 @@ def test_capture_redacts_stores_and_removes_the_workspace_copy(tmp_path: Path) -
     assert result.evidence.tags == ["transcript"]
     assert result.redactions >= 1
     assert result.removed is True
-    assert not source.exists()
+    assert not (log_dir / "session.log").exists()
     assert store.verify().valid
     stored = store.path_for(result.evidence).read_text(encoding="utf-8")
     assert "s3cr3t" not in stored
@@ -170,8 +217,12 @@ def test_capture_refuses_a_symlink_and_removes_it(tmp_path: Path) -> None:
     vhost.write_text("host data", encoding="utf-8")
     link = log_dir / "session.log"
     link.symlink_to(vhost)
+    fd = open_log_dir(tmp_path / "workspace")
 
-    result = capture(EvidenceStore(tmp_path / "evidence"), link)
+    try:
+        result = capture(EvidenceStore(tmp_path / "evidence"), "session.log", dir_fd=fd)
+    finally:
+        os.close(fd)
 
     assert result.evidence is None
     assert result.error is not None
@@ -192,7 +243,11 @@ def test_purge_stale_removes_only_old_transcripts(tmp_path: Path) -> None:
         path.write_text("x", encoding="utf-8")
         os.utime(path, (now - age, now - age))
 
-    removed = purge_stale(log_dir, older_than_hours=24, now=now)
+    fd = open_log_dir(tmp_path)
+    try:
+        removed = purge_stale(fd, older_than_hours=24, now=now)
+    finally:
+        os.close(fd)
 
     assert removed == 1
     assert not old.exists()
@@ -207,7 +262,12 @@ def test_transcript_names_are_recognisable() -> None:
 
 
 def test_capture_reports_a_missing_transcript(tmp_path: Path) -> None:
-    result = capture(EvidenceStore(tmp_path / "evidence"), tmp_path / "missing.log")
+    fd = open_log_dir(tmp_path)
+
+    try:
+        result = capture(EvidenceStore(tmp_path / "evidence"), "missing.log", dir_fd=fd)
+    finally:
+        os.close(fd)
 
     assert result.evidence is None
     assert "cannot open transcript" in (result.error or "")
