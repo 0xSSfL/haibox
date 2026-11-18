@@ -380,9 +380,12 @@ this as the remaining M1 blocker.
 | Trivy language-package findings (HIGH/CRITICAL) | 0 in every image (Go binaries and the `dirsearch` Rust tree) |
 | Suppressed findings | 25 secret findings removed in each of the three images that carry a scoped ignore file (Web Security, OSINT, Full); **0 vulnerability findings removed** |
 
-This rebuild removes the last CRITICAL findings from the catalog. Two Debian
-packages carried every CRITICAL, and each was reachable only through one
-package chain:
+This rebuild removes the last CRITICAL findings from the catalog. Trivy
+reports no CRITICAL finding in any of the six images; Grype's severity
+mapping rates the same Debian OS advisories Critical (28 matches per image),
+which is a difference in the databases' severity mapping over one OS
+population, not new exposure. Two Debian packages carried every Trivy CRITICAL
+finding:
 
 - `liblmdb0` (CVE-2019-16224, CVE-2019-16225, CVE-2019-16227 CRITICAL, plus
   CVE-2019-16226 and CVE-2019-16228 HIGH) was pulled by
@@ -505,7 +508,7 @@ artifact. It reported **232 HIGH/CRITICAL** vulnerability findings (22
 CRITICAL) plus 25 secret findings under `/opt/nuclei-templates`. The scoped
 suppression file removed all 25 secret findings and no vulnerability findings.
 Those package and Go-module findings are why the base moved to Debian 13.
-The 2026-11-17 rebuild removed every CRITICAL finding and every
+The 2026-11-17 rebuild removed every Trivy CRITICAL finding and every
 language-package finding at HIGH/CRITICAL from the catalog; the MEDIUM, LOW,
 and UNKNOWN Go findings remain and do not count towards the gate. The scan is
 still not green on the Debian HIGH residue described above.
