@@ -75,9 +75,11 @@ reachability analyses are maintained in
 [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md) and
 [`docs/image-validation.md`](image-validation.md).
 
-The 2026-11-17 rebuild removed every CRITICAL finding (Trivy, HIGH/CRITICAL)
-from the six catalog images: the CRITICAL Debian packages (`liblmdb0`, `libxml2`) were reachable
-only through `knot-dnsutils` and `samba-common-bin`/`smbclient`, and both
+No catalog image carries a CRITICAL finding (Trivy, HIGH/CRITICAL) any more.
+The 2026-11-13 Go-tool rebuild removed the three CRITICAL findings in
+`web-security`'s Go binaries, and the 2026-11-17 rebuild removed the CRITICAL
+Debian packages (`liblmdb0`, `libxml2`), which were reachable
+only through `knot-dnsutils` and `samba-common-bin`/`smbclient`, because both
 package chains are gone. The Go-tool rebuild of 2026-11-13 had already
 removed every Go-module finding at HIGH/CRITICAL from `web-security`, and
 `osint` and `full` inherited the rebuilt tools when they were rebuilt on
@@ -94,8 +96,10 @@ residue are recorded in
 
 The 2026-11-13 Web Security rebuild removed every finding at HIGH/CRITICAL
 in the seven Go binaries (the MEDIUM, LOW, and UNKNOWN Go findings remain and
-are tracked in the risk register; they do not count towards the gate), so its
-row is current. OSINT and Full are built from
+are tracked in the risk register; they do not count towards the gate), so the
+tools in the current `web-security` row carry none at that severity. That row
+records the 2026-11-17 artifact, which additionally dropped the `dirsearch`
+native Rust tree — the last language-package finding above LOW. OSINT and Full are built from
 `haibox/web-security:0.1.0` and were rebuilt with it on 2026-11-17, so
 their rows are current as well and carry no language-package finding at
 HIGH/CRITICAL.

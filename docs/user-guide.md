@@ -418,8 +418,9 @@ a digest: a fresh build needs its own `image verify` run and its own scan
 against a scanner database of the same date, because the recorded baselines
 belong to the artifacts and the database of 2026-11-17. The verification and
 scan results of all six images are recorded in
-[`image-validation.md`](image-validation.md),
-[`image-catalog.md`](image-catalog.md), and the top-level `README.md`.
+[`image-validation.md`](image-validation.md) and
+[`image-catalog.md`](image-catalog.md); the top-level `README.md` points at
+the same evidence.
 
 ---
 

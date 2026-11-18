@@ -462,7 +462,8 @@ Two upstream fixes that exist but were not applied are recorded as follow-ups
 rather than silent omissions. Their severities differ, and none of the three
 counts towards the HIGH/CRITICAL gate: the `pgx/v5` advisory is **Low** in
 Trivy, the `otel/trace` advisory is **Medium** in Trivy and in Grype, and the
-Go standard-library advisory is **Unknown** in Trivy and **Medium** in Grype.
+Go standard-library advisory is **Unknown** in Trivy in the 2026-11-17
+database (**Medium** in the 2026-11-18 one) and **Medium** in Grype.
 `pgx/v5` can move from 5.9.0 to 5.9.2 and `otel/trace` from 1.44.0 to 1.47.0,
 and the Go builder can move from `golang:1.26` to
 `golang:1.26.11-bookworm` (`sha256:79ecd0a7157c7a4cf3b281ced8465350591bf54fedab540e75374a003e1fde7e`)
