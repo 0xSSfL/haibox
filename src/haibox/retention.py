@@ -66,6 +66,10 @@ class UsageReport:
 def _area(name: str, path: Path) -> AreaUsage:
     files = 0
     total = 0
+    if path.is_symlink():
+        # A symlinked root would measure whatever it points at, possibly outside
+        # the engagement, so it is reported as an entry and not traversed.
+        return AreaUsage(name=name, path=path, files=1, bytes=0)
     if path.is_dir():
         # Never follow a link out of the measured directory: a runner-controlled
         # workspace can contain one, and counting a host file would both

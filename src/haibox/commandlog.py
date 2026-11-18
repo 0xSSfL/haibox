@@ -234,6 +234,7 @@ class CommandLog:
         if audit is None:
             return result
 
+        by_id = {str(entry.get("id")): entry for entry in entries}
         recorded: dict[str, int] = {}
         for audit_entry in audit.read():
             if audit_entry.get("event") != COMMAND_EVENT:
@@ -248,6 +249,47 @@ class CommandLog:
                     audit_linked=False,
                 )
             command_hash = str(data.get("command_hash", ""))
+            command_id = str(data.get("command_id", ""))
+            linked = by_id.get(command_id)
+            # The hash alone is not the link: an audit entry could carry a correct
+            # hash next to the wrong id, sequence, or engagement, and the report
+            # would then attribute activity to a command it does not describe.
+            if linked is None or str(linked.get("hash")) != command_hash:
+                return CommandLogVerification(
+                    valid=False,
+                    entries=len(entries),
+                    last_hash=previous,
+                    error=(
+                        f"audit seq {audit_entry.get('seq')} references "
+                        f"{command_id or 'no command id'}, which does not match its hash"
+                    ),
+                    audit_linked=False,
+                )
+            if data.get("command_seq") is not None and data.get("command_seq") != linked.get(
+                "seq"
+            ):
+                return CommandLogVerification(
+                    valid=False,
+                    entries=len(entries),
+                    last_hash=previous,
+                    error=(
+                        f"audit seq {audit_entry.get('seq')} records sequence "
+                        f"{data.get('command_seq')!r} for {command_id}, but the log says "
+                        f"{linked.get('seq')!r}"
+                    ),
+                    audit_linked=False,
+                )
+            if audit_entry.get("engagement") != linked.get("engagement"):
+                return CommandLogVerification(
+                    valid=False,
+                    entries=len(entries),
+                    last_hash=previous,
+                    error=(
+                        f"audit seq {audit_entry.get('seq')} and {command_id} disagree "
+                        "about the engagement"
+                    ),
+                    audit_linked=False,
+                )
             recorded[command_hash] = recorded.get(command_hash, 0) + 1
         for entry in entries:
             seen = recorded.get(str(entry.get("hash")), 0)

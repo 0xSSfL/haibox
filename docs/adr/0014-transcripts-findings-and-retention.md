@@ -49,6 +49,10 @@ removed (its directory entry, not its target) and `transcript.failed` says why.
   the runner cannot create it and `script` would otherwise fail.
 - A capture failure is audited (`transcript.failed`) and does not fail the
   command.
+- If the host process is killed mid-session the raw file survives in the
+  workspace; the next capture purges leftovers older than 24 hours (only names
+  this module generates, only regular files). Until then the runner and the
+  host can both read it, which is the residual window this design accepts.
 
 ### Findings are host-side records with traceable references
 
@@ -115,6 +119,8 @@ paths; it adds no privileged option.
 - Retention has no scheduled sweep; it is operator-invoked.
 - Timeline ordering uses recorded timestamps; a clock skew between the host and
   a container shows up as ordering, not as an error.
+- The report states the command-log verdict next to the audit verdict, but a
+  coordinated truncation of both chains is not detectable from the files alone.
 
 ## Verification
 
@@ -124,8 +130,9 @@ target left intact, the missing-recorder path (including a probe that fails
 because the container is gone), unresolved-reference marking,
 severity ordering, empty-section wording, stale selection by age and tag,
 dry-run versus applied pruning with the ordering of the two audit entries and
-an empty tag refused, usage totals that ignore a linked host directory and the
-over-limit exit, and the preflight aggregation including a deliberately corrupt
+an empty tag refused, usage totals that ignore a linked host directory and a
+symlinked area root, purge of a stale transcript without touching other files,
+and the over-limit exit, and the preflight aggregation including a deliberately corrupt
 findings manifest and a manifest that disappeared after an audited add.
 
 **Not verified:** the `script` wrapper has not run inside a real image, so

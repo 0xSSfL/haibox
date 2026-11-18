@@ -14,6 +14,7 @@ entry that carries its hash.  Both are host-only data.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,7 @@ from haibox.transcript import (
 )
 from haibox.transcript import (
     container_path,
+    purge_stale,
     transcript_name,
     wrap_argv,
     wrap_interactive,
@@ -112,6 +114,10 @@ def _log_dir(obj: AppContext, engagement: Engagement) -> Path:
     log_dir = obj.paths.workspace_dir(engagement.id) / "logs"
     log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     log_dir.chmod(0o700)
+    # An interrupted session leaves its raw transcript behind; clear the stale
+    # ones before a new recording starts.
+    with contextlib.suppress(OSError):
+        purge_stale(log_dir)
     return log_dir
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from haibox.audit import AuditLog
-from haibox.commandlog import CommandLog
+from haibox.commandlog import CommandLog, CommandLogVerification
 from haibox.engagement import EngagementManager
 from haibox.errors import ReportError
 from haibox.evidence import EvidenceEntry, EvidenceStore
@@ -114,7 +114,9 @@ def _evidence_section(
     return lines
 
 
-def _audit_section(log: AuditLog) -> list[str]:
+def _audit_section(
+    log: AuditLog, commands: CommandLogVerification | None = None
+) -> list[str]:
     verification = log.verify()
     if not verification.entries and verification.valid:
         return ["## Audit", "", "_No audit entries._", ""]
@@ -130,6 +132,16 @@ def _audit_section(log: AuditLog) -> list[str]:
         lines.extend([f"`{_cell(verification.error)}`", ""])
     lines.append(f"Chain head: `{verification.last_hash}`")
     lines.append("")
+    if commands is not None:
+        # Provenance is only as good as the command chain behind it, so the
+        # report states its state in the same place as the audit verdict.
+        verdict = "valid" if commands.valid else "INVALID"
+        if not commands.entries and not commands.valid:
+            verdict = "unreadable"
+        lines.append(f"Command log: **{verdict}** ({commands.entries} entries)")
+        lines.append("")
+        if commands.error:
+            lines.extend([f"`{_cell(commands.error)}`", ""])
     return lines
 
 
@@ -265,14 +277,16 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
     evidence_store = EvidenceStore(paths.evidence_dir(engagement_id))
     evidence = evidence_store.list()
     audit = AuditLog(paths.engagement_audit_file(engagement_id))
-    commands = CommandLog(paths.commands_file(engagement_id)).read()
+    command_log = CommandLog(paths.commands_file(engagement_id))
+    commands = command_log.read()
+    command_verification = command_log.verify(audit)
     findings = sorted(
         FindingStore(paths.findings_file(engagement_id).parent).list(),
         key=lambda entry: (_SEVERITY_ORDER[entry.severity], entry.id),
     )
     command_ids = {entry["id"] for entry in commands if isinstance(entry.get("id"), str)}
     lines.extend(_evidence_section(evidence_store, evidence, command_ids))
-    lines.extend(_audit_section(audit))
+    lines.extend(_audit_section(audit, command_verification))
     lines.extend(
         _findings_section(
             findings,

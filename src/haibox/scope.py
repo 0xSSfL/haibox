@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from haibox.errors import ScopeError
 from haibox.models import Scope
+from haibox.utils.redact import INLINE_FLAG_RE, SENSITIVE_FLAG_RE
 from haibox.utils.time import utc_now
 
 
@@ -572,10 +573,26 @@ def _literal_target(token: str) -> str | None:
 
 
 def target_tokens(argv: Sequence[str]) -> list[str]:
-    """List the argument-vector tokens that are unambiguously targets."""
+    """List the argument-vector tokens that are unambiguously targets.
+
+    The value of a credential flag is skipped: a secret that happens to look
+    like an address must not be copied into a scope decision (and from there
+    into the command log), and it is not a real target either.
+    """
 
     tokens: list[str] = []
+    hide_next = False
     for token in argv:
+        stripped = token.strip()
+        if hide_next:
+            hide_next = False
+            if not (stripped.startswith("-") and not stripped[1:2].isdigit()):
+                continue
+        if SENSITIVE_FLAG_RE.fullmatch(stripped):
+            hide_next = True
+            continue
+        if INLINE_FLAG_RE.match(stripped):
+            continue
         candidate = _literal_target(token)
         if candidate is not None:
             tokens.append(candidate)

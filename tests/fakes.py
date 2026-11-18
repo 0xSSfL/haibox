@@ -180,6 +180,9 @@ class FakeRuntime:
         except KeyError as exc:
             raise ContainerError(f"container not found: {name}") from exc
 
+    def reverify_container(self, spec) -> None:
+        self._record("reverify_container", spec)
+
     def start_container(self, name: str) -> None:
         self._record("start_container", name)
         self.containers[name] = dataclasses.replace(

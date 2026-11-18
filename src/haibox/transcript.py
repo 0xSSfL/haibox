@@ -25,6 +25,7 @@ from __future__ import annotations
 import os
 import shlex
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -138,6 +139,40 @@ def _remove(path: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+TRANSCRIPT_PREFIXES = ("run-", "shell-", "session-")
+
+
+def purge_stale(log_dir: Path, *, older_than_hours: int = 24, now: float | None = None) -> int:
+    """Delete transcripts left behind by an interrupted session.
+
+    A raw transcript normally disappears as soon as the command ends.  If the
+    host process is killed mid-session the file survives in the workspace, so
+    the next capture removes leftovers older than the cutoff.  Only names this
+    module generates are considered, and only regular files are unlinked.
+    """
+
+    cutoff = (now if now is not None else time.time()) - older_than_hours * 3600
+    removed = 0
+    try:
+        candidates = list(log_dir.iterdir())
+    except OSError:
+        return 0
+    for candidate in candidates:
+        if not candidate.name.endswith(".log"):
+            continue
+        if not candidate.name.startswith(TRANSCRIPT_PREFIXES):
+            continue
+        try:
+            info = candidate.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_mtime > cutoff:
+            continue
+        if _remove(candidate):
+            removed += 1
+    return removed
 
 
 def capture(

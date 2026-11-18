@@ -94,6 +94,15 @@ def test_a_colon_in_a_path_is_not_a_target() -> None:
     assert target_tokens(["cat", "notes:draft.md"]) == []
 
 
+def test_a_credential_value_is_never_treated_as_a_target() -> None:
+    # A secret that looks like an address must not be copied into a scope
+    # decision, and from there into the command log.
+    assert target_tokens(["tool", "--password", "10.10.20.5"]) == []
+    assert target_tokens(["tool", "--token=10.10.20.5"]) == []
+    # The flag after the missing value is still scanned.
+    assert target_tokens(["tool", "--token", "10.10.20.5:443"]) == []
+
+
 def test_a_command_without_targets_is_allowed() -> None:
     assert preflight_argv(_scope(), ["ls", "-la", "/workspace"]).allowed
     assert preflight_argv(_scope(), ["bash"]).allowed

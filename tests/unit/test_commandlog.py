@@ -86,13 +86,50 @@ def test_audit_reference_to_a_missing_entry_is_refused(tmp_path: Path) -> None:
     _append(log)
 
     audit.append(
-        "command.executed", engagement="demo", data={"command_hash": "f" * 64}
+        "command.executed",
+        engagement="demo",
+        data={"command_id": "cmd-000009-ffffffff", "command_hash": "f" * 64},
     )
 
     verification = log.verify(audit)
     assert not verification.valid
     assert not verification.audit_linked
-    assert "referenced 0 time" in (verification.error or "")
+    assert "does not match its hash" in (verification.error or "")
+
+
+def test_a_misdirected_back_link_is_refused(tmp_path: Path) -> None:
+    log = _log(tmp_path)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    first = _append(log)
+    second = _append(log)
+
+    # A correct hash next to the wrong id, the wrong sequence, or the wrong
+    # engagement would still resolve; each must be checked.
+    audit.append(
+        "command.executed",
+        engagement="demo",
+        data={"command_id": first.id, "command_hash": second.hash, "command_seq": 2},
+    )
+
+    verification = log.verify(audit)
+    assert not verification.valid
+    assert "does not match its hash" in (verification.error or "")
+
+    audit = AuditLog(tmp_path / "audit2.jsonl")
+    audit.append(
+        "command.executed",
+        engagement="demo",
+        data={"command_id": first.id, "command_hash": first.hash, "command_seq": 2},
+    )
+    assert "sequence" in (log.verify(audit).error or "")
+
+    audit = AuditLog(tmp_path / "audit3.jsonl")
+    audit.append(
+        "command.executed",
+        engagement="other",
+        data={"command_id": first.id, "command_hash": first.hash},
+    )
+    assert "disagree" in (log.verify(audit).error or "")
 
 
 def test_audit_back_links_are_required(tmp_path: Path) -> None:

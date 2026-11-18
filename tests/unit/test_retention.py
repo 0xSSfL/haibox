@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import timedelta
 from pathlib import Path
 
@@ -78,6 +79,21 @@ def test_usage_does_not_follow_links_out_of_the_workspace(
     # Only the real file is counted; the linked host directory is not walked.
     assert areas["workspace"].files == 1
     assert areas["workspace"].bytes == 10
+
+
+def test_a_symlinked_area_root_is_not_followed(paths: Paths, engagement, tmp_path: Path) -> None:
+    host_dir = tmp_path / "host-only"
+    host_dir.mkdir()
+    (host_dir / "big.bin").write_bytes(b"z" * 8192)
+    workspace = paths.workspace_dir("demo")
+    # Replace the workspace itself with a link to a host directory.
+    shutil.rmtree(workspace)
+    workspace.symlink_to(host_dir)
+
+    areas = {area.name: area for area in usage(paths, "demo").areas}
+
+    assert areas["workspace"].bytes == 0
+    assert areas["workspace"].files == 1
 
 
 def test_usage_of_an_empty_engagement_is_zero(paths: Paths, engagement) -> None:

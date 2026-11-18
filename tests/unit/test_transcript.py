@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -15,8 +16,10 @@ from haibox.runtime.base import ExecResult
 from haibox.transcript import (
     capture,
     container_path,
+    purge_stale,
     read_untrusted,
     redact_bytes,
+    transcript_name,
     wrap_argv,
     wrap_interactive,
 )
@@ -176,6 +179,31 @@ def test_capture_refuses_a_symlink_and_removes_it(tmp_path: Path) -> None:
     assert not link.exists() and not link.is_symlink()
     assert vhost.read_text(encoding="utf-8") == "host data"
     assert EvidenceStore(tmp_path / "evidence").list() == []
+
+
+def test_purge_stale_removes_only_old_transcripts(tmp_path: Path) -> None:
+    now = 1_800_000_000.0
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    old = log_dir / "run-20261117T010101Z.log"
+    recent = log_dir / "run-20261117T020202Z.log"
+    foreign = log_dir / "nuclei-output.log"
+    for path, age in ((old, 3 * 24 * 3600), (recent, 60), (foreign, 3 * 24 * 3600)):
+        path.write_text("x", encoding="utf-8")
+        os.utime(path, (now - age, now - age))
+
+    removed = purge_stale(log_dir, older_than_hours=24, now=now)
+
+    assert removed == 1
+    assert not old.exists()
+    assert recent.exists()
+    # A file we did not generate is never removed.
+    assert foreign.exists()
+
+
+def test_transcript_names_are_recognisable() -> None:
+    assert transcript_name("run").startswith("run-")
+    assert transcript_name("shell").endswith("Z.log")
 
 
 def test_capture_reports_a_missing_transcript(tmp_path: Path) -> None:

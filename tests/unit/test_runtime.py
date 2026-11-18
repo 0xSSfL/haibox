@@ -618,6 +618,41 @@ def test_scoped_container_fails_closed_without_a_bridge(spec: ContainerSpec) -> 
     )
 
 
+def test_reverify_container_is_a_no_op_for_an_isolated_runner(spec: ContainerSpec) -> None:
+    cli, runner = _cli(lambda args, kwargs: process_fail("unexpected"))
+
+    cli.reverify_container(spec)
+
+    assert runner.calls == []
+
+
+def test_reverify_container_rechecks_the_policy_of_an_existing_runner(
+    spec: ContainerSpec,
+) -> None:
+    """A scope re-bound while the runner was stopped must not be inherited."""
+
+    scoped_spec = dataclasses.replace(spec, network_profile="scoped")
+    listing = _policy_listing("demo").replace(
+        "hook forward priority filter; policy drop;",
+        "hook forward priority filter; policy accept;",
+    )
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if args and args[0] == "nft":
+            return process_ok(listing) if "list" in args else process_ok()
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload(network_profile="scoped", internal=True))
+        return process_fail("unexpected")
+
+    cli, runner = _cli(handler, network_profile="scoped")
+
+    with pytest.raises(RuntimeFailure, match="does not default to drop"):
+        cli.reverify_container(scoped_spec)
+    assert any(call[0] == "nft" for call in runner.calls)
+    assert not any("start" in call for call in runner.calls)
+
+
 def test_scoped_runner_is_refused_when_the_policy_does_not_verify(
     spec: ContainerSpec,
 ) -> None:

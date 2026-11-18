@@ -121,6 +121,9 @@ def gui_start(
     obj = get_context(ctx)
     _require_enabled(obj, engagement_id)
     engagement = _engagement_id(obj, engagement_id)
+    # `gui start` drives an existing runner, so it is a runner path: the scope
+    # must still be bound and inside its authorisation window.
+    EngagementManager(obj.paths).require_active_scope(engagement)
     manager = _manager(obj)
     try:
         status = manager.prepare(engagement)
@@ -146,6 +149,9 @@ def gui_attach(
     obj = get_context(ctx)
     _require_enabled(obj, engagement_id)
     engagement = _engagement_id(obj, engagement_id)
+    # Serving a session is driving the runner; refuse a drifted or expired scope
+    # even though the session itself was prepared under one.
+    EngagementManager(obj.paths).require_active_scope(engagement)
     manager = _manager(obj)
     status = manager.status(engagement)
     if not status.running:

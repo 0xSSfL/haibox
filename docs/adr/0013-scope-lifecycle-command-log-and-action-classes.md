@@ -43,11 +43,17 @@ The hash is recorded:
   which are hash-chained, and are therefore the authoritative copy.
 
 On every path that can start or drive a runner (`container create|start|
-restart`, `run`, `shell`, `up`), `EngagementManager.require_active_scope`
+restart`, `run`, `shell`, `up`, and `gui start|attach`, which drive an existing
+runner), `EngagementManager.require_active_scope`
 fails closed when the mounted scope differs from the snapshot, when the
 snapshot has no frozen hash (a pre-binding engagement), when the hash differs
 from the audit chain, when the engagement predates binding, or when the window
 is not open.
+
+Starting or restarting an existing `scoped` runner also re-runs the network and
+nftables verification (`ContainerRuntime.reverify_container`), because the
+policy is established at creation and a scope re-bound while the runner was
+stopped would otherwise be inherited by the next start.
 
 The audit chain is verified *before* its recorded hash is used, and only
 entries for that engagement are considered. Reading the last matching hash
@@ -73,7 +79,9 @@ code, the duration, and the container. Each entry is back-linked from a
 Only one direction of link is stored (audit → command) because storing the
 audit hash inside the command entry it describes would be circular.
 `audit verify --engagement` checks both chains and every link: each command
-must be referenced exactly once, and each reference must resolve.
+must be referenced exactly once, each reference must resolve, and the
+reference's command id, sequence, and engagement must agree with the command
+row it names (a correct hash next to the wrong id would otherwise resolve).
 
 `redact_args` gained positional handling so `--password hunter2` redacts the
 separate value token; per-string redaction alone leaked it. The argv parser and
@@ -101,7 +109,9 @@ match an IP/CIDR rule and so fails closed; hostnames are refused in the scope
 file anyway (ADR-0012). A bare hostname with no port is ambiguous with a file
 name (`out.txt`), so it is still never auto-checked — that limit is unchanged.
 
-`--check-only` evaluates the gate without running anything;
+The value of a credential flag is never treated as a target, so a secret that
+happens to look like an address cannot reach a scope decision or the command
+log. `--check-only` evaluates the gate without running anything;
 `--skip-scope-check` is an audited opt-out; the two are mutually exclusive,
 since checking nothing and reporting success is worse than refusing the
 combination. After the exploit confirmation and before execution the scope hash
@@ -146,7 +156,8 @@ lifecycle fields; the command-log chain, tamper detection, duplicate and
 missing audit references; argv/CIDR gate cases including IPv6, exclusions, and
 a hostname `host:port` that fails closed; exploit confirmation that `--yes`
 cannot satisfy; `--check-only`; `--skip-scope-check`; the refusal of
-`--check-only --skip-scope-check`; `audit verify` covering the command log.
+`--check-only --skip-scope-check`; starting an existing scoped runner re-checking
+its policy; and `gui start`/`attach` requiring a bound scope; `audit verify` covering the command log.
 
 **Not verified:** none of this has run against a real Docker endpoint. The
 gates are exercised through the fake runtime, and no integration test asserts

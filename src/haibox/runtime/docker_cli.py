@@ -825,6 +825,20 @@ class DockerCli:
                 + "; ".join(problems)
             )
 
+    def reverify_container(self, spec: ContainerSpec) -> None:
+        """Re-run the scoped enforcement checks for an existing runner.
+
+        Creation is not the last moment a scope can change: `scope edit` plus
+        `scope bind` can bind a narrower scope while a runner is stopped, and
+        starting it again would otherwise run under the old policy.
+        """
+
+        if spec.network_profile != "scoped" or spec.network == "none":
+            return
+        engagement_id = spec.labels["haibox.engagement"]
+        self._require_network_profile(self.network_inspect(spec.network), "scoped")
+        self._require_scoped_enforcement(spec, engagement_id, self._scoped_scope(spec))
+
     def start_container(self, name: str) -> None:
         self._require_managed_container(name)
         self._check(["start", name])

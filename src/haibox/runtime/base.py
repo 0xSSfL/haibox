@@ -178,6 +178,14 @@ class ContainerRuntime(Protocol):
 
     def create_vpn_gateway(self, spec: VpnGatewaySpec) -> str: ...
 
+    def reverify_container(self, spec: ContainerSpec) -> None:
+        """Re-check an existing runner's boundary before it is started again.
+
+        A runner's network policy is established at creation; a scope that was
+        re-bound since then must not be inherited by the next start.
+        """
+        ...
+
     def start_container(self, name: str) -> None: ...
 
     def stop_container(self, name: str, timeout: int = 10) -> None: ...

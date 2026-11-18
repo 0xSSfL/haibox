@@ -77,6 +77,70 @@ def test_report_flags_a_broken_audit_chain(prepared_paths, engagement) -> None:
     assert "Hash chain: **BROKEN**" in text
 
 
+def test_report_states_the_command_log_verdict(prepared_paths, engagement) -> None:
+    from haibox.commandlog import CommandLog
+
+    log = CommandLog(prepared_paths.commands_file("demo"))
+    audit = AuditLog(prepared_paths.engagement_audit_file("demo"))
+    entry = log.append(
+        engagement="demo",
+        container="haibox-demo",
+        argv=["whoami"],
+        action_class="enumerate",
+    )
+    audit.append(
+        "command.executed",
+        engagement="demo",
+        data={
+            "command_id": entry.id,
+            "command_seq": entry.seq,
+            "command_hash": entry.hash,
+        },
+    )
+    assert "Command log: **valid** (1 entries)" in render_markdown(prepared_paths, "demo")
+
+    # A command row with no back-link must be visible, not silently used as
+    # provenance by the evidence and timeline sections.
+    log.append(
+        engagement="demo", container="haibox-demo", argv=["id"], action_class="enumerate"
+    )
+    text = render_markdown(prepared_paths, "demo")
+    assert "Command log: **INVALID**" in text
+    assert "referenced 0 time" in text
+
+
+def test_evidence_names_the_command_that_produced_it(
+    prepared_paths, engagement, tmp_path: Path
+) -> None:
+    from haibox.commandlog import CommandLog
+
+    log = CommandLog(prepared_paths.commands_file("demo"))
+    audit = AuditLog(prepared_paths.engagement_audit_file("demo"))
+    entry = log.append(
+        engagement="demo", container="haibox-demo", argv=["curl"], action_class="enumerate"
+    )
+    audit.append(
+        "command.executed",
+        engagement="demo",
+        data={
+            "command_id": entry.id,
+            "command_seq": entry.seq,
+            "command_hash": entry.hash,
+        },
+    )
+    source = tmp_path / "capture.txt"
+    source.write_text("captured\n", encoding="utf-8")
+    stored = EvidenceStore(prepared_paths.evidence_dir("demo")).add(
+        source, note="web scan", command_id=entry.id
+    )
+
+    text = render_markdown(prepared_paths, "demo")
+
+    assert "| ID | Original name | Size | SHA-256 | Tags | Command | Note |" in text
+    row = next(line for line in text.splitlines() if stored.id in line)
+    assert entry.id in row
+
+
 def test_build_writes_a_private_markdown_file(prepared_paths, engagement) -> None:
     result = build_report(prepared_paths, "demo")
 
