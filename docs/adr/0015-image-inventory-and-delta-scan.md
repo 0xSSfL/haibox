@@ -72,7 +72,9 @@ HIGH/CRITICAL findings or no baseline, exit 1 when there are.
 
 `.github/workflows/rebuild-scan.yml` runs weekly and on dispatch: dedicated
 `haibox` Docker context, `image build --reuse-dependencies`, a pinned Trivy
-(with a checksum-verified download), an OS-package coverage assertion, the
+(with a checksum-verified download), an OS-package coverage assertion that
+calls the application's own rule through `scripts/check-os-coverage.py` (a
+second `jq` expression had already dropped the package-manager check), the
 delta against `images/<name>/scan-baseline.json` when present, and the full
 reports plus deltas uploaded as artifacts on every outcome. An image without a
 baseline emits a `::warning::` and a step-summary line saying the gate is

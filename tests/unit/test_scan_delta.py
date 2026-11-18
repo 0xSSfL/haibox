@@ -20,6 +20,7 @@ from haibox.images.delta import (
 IMAGE = "haibox/core:0.1.0"
 TIME = "2026-11-18T04:23:00Z"
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scan-delta.py"
+COVERAGE = Path(__file__).resolve().parents[2] / "scripts" / "check-os-coverage.py"
 
 
 def _finding(finding_id: str, severity: str = "HIGH", version: str = "1.0") -> Finding:
@@ -244,6 +245,44 @@ def test_a_malformed_row_is_an_error(summarise, report: dict, message: str) -> N
     # did find something.
     with pytest.raises(ValueError, match=message):
         summarise(report)
+
+
+def _coverage(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(COVERAGE), *args], capture_output=True, text=True
+    )
+
+
+def test_coverage_script_reuses_the_application_rule(tmp_path: Path) -> None:
+    report = {
+        "ArtifactName": IMAGE,
+        "CreatedAt": TIME,
+        "Metadata": {"OS": {"Family": "debian", "Name": "13.2"}},
+        "Results": [
+            {
+                "Target": "haibox/core:0.1.0 (debian 13.2)",
+                "Class": "os-pkgs",
+                "Type": "debian",
+                "Packages": [{"Name": "libc6"}],
+            }
+        ],
+    }
+    covered = tmp_path / "covered.json"
+    covered.write_text(json.dumps(report), encoding="utf-8")
+    assert _coverage(str(covered)).returncode == 0
+
+    # Same report with the package-manager type removed: `image scan` rejects it,
+    # so the workflow must too.
+    broken = json.loads(covered.read_text(encoding="utf-8"))
+    broken["Results"][0]["Type"] = ""
+    uncovered = tmp_path / "uncovered.json"
+    uncovered.write_text(json.dumps(broken), encoding="utf-8")
+    result = _coverage(str(uncovered))
+    assert result.returncode == 1
+    assert "package manager type" in result.stderr
+
+    assert _coverage().returncode == 2
+    assert _coverage(str(tmp_path / "missing.json")).returncode == 2
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
