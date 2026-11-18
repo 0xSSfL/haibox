@@ -405,10 +405,10 @@ report did not prove OS package coverage.
 Image definitions declare local dependencies. `haibox image build full`
 builds the declared bases in order and rejects dependency cycles;
 `--reuse-dependencies` skips an exact local tag that is already present. All
-six images build and verify. Only Web Security has a recorded Trivy scan, so the
-other variants must not be treated as vulnerability-cleared. The Web Security
-image is pinned to a Debian snapshot and a base digest. Its verification and
-scan results are recorded in [`image-validation.md`](image-validation.md),
+six images build and verify, and each has a recorded Trivy scan, so no variant
+is vulnerability-cleared. Every image is pinned to a Debian snapshot and a base
+digest; the verification and scan results of all six are recorded in
+[`image-validation.md`](image-validation.md),
 [`image-catalog.md`](image-catalog.md), and the top-level `README.md`.
 
 ---

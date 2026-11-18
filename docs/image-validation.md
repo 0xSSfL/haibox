@@ -456,13 +456,15 @@ image changes. The residue and its reachability are analysed in
 [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
 
 Two upstream fixes that exist but were not applied are recorded as follow-ups
-rather than silent omissions: the Go builder can move from `golang:1.26` to
+rather than silent omissions. Their severities differ, and none of the three
+counts towards the HIGH/CRITICAL gate: the `pgx/v5` advisory is **Low** in
+Trivy, the `otel/trace` advisory is **Medium** in Trivy and in Grype, and the
+Go standard-library advisory is **Unknown** in Trivy and **Medium** in Grype.
+`pgx/v5` can move from 5.9.0 to 5.9.2 and `otel/trace` from 1.44.0 to 1.47.0,
+and the Go builder can move from `golang:1.26` to
 `golang:1.26.11-bookworm` (`sha256:79ecd0a7157c7a4cf3b281ced8465350591bf54fedab540e75374a003e1fde7e`)
-to clear the `go1.26.10` standard-library advisory, and `pgx/v5` can move
-from 5.9.0 to 5.9.2 and `otel/trace` from 1.44.0 to 1.47.0. Both are
-MEDIUM/UNKNOWN-severity findings that the HIGH/CRITICAL gate does not count,
-so neither blocks the gate, and both require a Go rebuild of the seven
-pinned tools.
+to clear the `go1.26.10` standard-library advisory. None blocks the gate, and
+all three need a Go rebuild of the seven pinned tools.
 
 ### Catalog scan and verification matrix (2026-11-17)
 
