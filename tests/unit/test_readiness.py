@@ -11,6 +11,7 @@ from haibox.audit import AuditLog
 from haibox.engagement import EngagementManager
 from haibox.errors import ImageError, ScopeError
 from haibox.evidence import EvidenceStore
+from haibox.models import Scope
 from haibox.paths import Paths
 from haibox.utils.time import utc_now
 from tests.conftest import invoke
@@ -153,6 +154,40 @@ def test_preflight_detects_a_broken_command_log(
 
     assert result.exit_code == 1
     assert _check(result, "command log")["ok"] is False
+
+
+def test_up_opens_the_shell_in_the_engagement_it_started(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    """`up other --shell` must not open a shell in whatever is current."""
+
+    manager = EngagementManager(paths)
+    manager.create(
+        "first",
+        name="First",
+        scope=Scope(allowed=["10.10.20.5"], allowed_ports=[443]),
+        uid=1000,
+        gid=1000,
+        set_current=False,
+    )
+    # `current` points at a different engagement than the one `up` targets.
+    manager.create(
+        "second",
+        name="Second",
+        scope=Scope(allowed=["10.10.20.6"], allowed_ports=[443]),
+        uid=1000,
+        gid=1000,
+    )
+
+    result = invoke(cli_runner, paths, "up", "first")
+
+    assert result.exit_code == 0, result.output
+    logs = [
+        entry
+        for entry in AuditLog(paths.engagement_audit_file("first")).read()
+        if entry["event"] in ("shell.opened", "command.started")
+    ]
+    assert {entry["event"] for entry in logs} == {"shell.opened", "command.started"}
 
 
 def test_up_starts_the_runner_and_opens_a_shell(

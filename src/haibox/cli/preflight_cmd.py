@@ -357,12 +357,12 @@ def up(
     if not open_shell:
         return
     # Reuse the audited shell path so `up` produces the same command-log and
-    # audit entries as `haibox shell` does; the runner is already up, so this is
-    # idempotent.
-    from haibox.cli.execution_cmd import shell as shell_command
-    from haibox.models import ActionClass
+    # audit entries as `haibox shell`, but pass the engagement explicitly: the
+    # shell must open for the engagement `up` started, not for whatever happens
+    # to be current.
+    from haibox.cli.execution_cmd import open_shell as open_shell_session
 
-    shell_command(ctx, action_class=ActionClass.enumerate, transcript=False)
+    open_shell_session(obj, engagement)
 
 
 def _scope_from_targets(targets: list[str]) -> Scope:

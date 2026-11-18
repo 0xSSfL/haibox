@@ -257,6 +257,23 @@ def shell(
 
     obj = get_context(ctx)
     engagement = EngagementManager(obj.paths).resolve(None)
+    open_shell(obj, engagement, action_class=action_class, transcript=transcript)
+
+
+def open_shell(
+    obj: AppContext,
+    engagement: Engagement,
+    *,
+    action_class: ActionClass = ActionClass.enumerate,
+    transcript: bool = False,
+) -> None:
+    """Start and run one audited interactive session for a specific engagement.
+
+    `up` calls this with the engagement it just started, so the shell it opens is
+    the one the operator asked for, and it produces exactly the same audit and
+    command-log entries as `haibox shell`.
+    """
+
     EngagementManager(obj.paths).require_active_scope(engagement.id)
     _confirm_exploit(action_class)
     runtime, name = _ensure_running(obj, engagement)
