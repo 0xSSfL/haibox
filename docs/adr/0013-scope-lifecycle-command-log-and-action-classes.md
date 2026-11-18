@@ -63,7 +63,23 @@ between the check and the start cannot separate what was verified from what
 runs. The revalidation also takes the hash of the scope the CLI validated and
 refuses if the file on disk no longer hashes to it: the adapter otherwise
 reloads the scope itself, which would let a concurrent edit apply a policy for a
-scope the engagement never attested.
+scope the engagement never attested. Creation takes the same hash, so the first
+start applies the scope the CLI validated rather than a second read of the file,
+and the implicit start uses the ID creation returned.
+
+The mode check applies to every profile. `--network none` is refused unless the
+container is actually in `none` mode: a container sharing another container's
+network namespace (`container:<id>`) reports an empty network map, which would
+otherwise look like the VLAN-less case while inheriting another container's
+connectivity. The bridge is also compared by ID against the attachment recorded
+in the same inspect payload, so a network re-created under the same name is not
+mistaken for the one the runner is on. A scoped revalidation without the hash of
+the validated scope is refused rather than applied.
+
+**Residual:** the attachments of a running container can still be changed by
+another process holding the Docker socket after the check and before the
+policy write. Anyone with that access can also remove the container or the
+policy, so this is stated rather than defended.
 
 The audit chain is verified *before* its recorded hash is used, and only
 entries for that engagement are considered. Reading the last matching hash
@@ -166,7 +182,7 @@ layer (ADR-0012) is the control that does not depend on argv.
 
 ## Verification
 
-Unit tests (`make check`, 840 passed / 6 skipped, 2026-11-17) cover: creation
+Unit tests (`make check`, 853 passed / 6 skipped, 2026-11-17) cover: creation
 stamping and audit recording; hash changes on entry and window edits; expired
 and not-yet-valid windows refused; tampered scope file and tampered snapshot
 refused; a broken audit chain refusing the binding; a frozen hash with no

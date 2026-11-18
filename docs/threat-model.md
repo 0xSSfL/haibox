@@ -328,7 +328,9 @@ that engagement, so a snapshot and its scope file edited together cannot become
 a runnable engagement just because they are internally consistent.
 
 **Residual risk:** a host user can rewrite the entire chain. The log is not
-signed and is not shipped off-host. The future vault identity and remote
+signed and is not shipped off-host, so an archive can be rebuilt into a
+self-consistent but fabricated history; the import attestation catches an
+inconsistent archive, not a forged one. The future vault identity and remote
 append-only sink address this.
 
 ### T12. Supply-chain compromise

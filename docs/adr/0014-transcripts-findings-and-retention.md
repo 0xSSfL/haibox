@@ -62,7 +62,17 @@ removed (its directory entry, not its target) and `transcript.failed` says why.
   collision (the retry picks a name it has not seen) instead of being followed.
   The stale sweep matches both that shape and the pre-reservation shape, so an
   interrupted session from an older build is still collected. A reserved name
-  the recorder never wrote is not stored as an empty transcript.
+  the recorder never wrote is not stored as an empty transcript, and the
+  operator is told the recorder produced nothing.
+
+**Residual:** reservation protects the create, not the recorder's own open.
+`script` opens the pathname again after the host has closed the reserved
+descriptor, so a runner that replaces the entry between those two operations
+can make the recording appear somewhere else or not at all. Capture refuses a
+symlink and reads only a regular file through a no-follow descriptor, so the
+host is not redirected, but the recording can be lost or replaced by the very
+process being recorded. A transcript remains untrusted data either way; losing
+one is reported as `transcript.failed`, not hidden.
 - If the host process is killed mid-session the raw file survives in the
   workspace; the next capture purges leftovers older than 24 hours through the
   directory descriptor (only names this module generates, only regular files). Until then the runner and the
