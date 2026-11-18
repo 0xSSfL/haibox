@@ -60,7 +60,7 @@ hide:
       </div>
     </div>
   </div>
-  <div class="hb-landing-alpha"><span aria-hidden="true">&#9888;</span><span><strong>Alpha software.</strong> External target routing, VPN routing, and the kill switch are not implemented. AI and graphical workstation features are not implemented, and image scans retain unresolved HIGH/CRITICAL findings. <a href="verification-status/">View verification status</a>.</span></div>
+  <div class="hb-landing-alpha"><span aria-hidden="true">&#9888;</span><span><strong>Alpha software.</strong> External target routing, VPN routing, and the kill switch are not implemented. AI and graphical workstation features are not implemented, and image scans retain unresolved HIGH findings. <a href="verification-status/">View verification status</a>.</span></div>
 </section>
 
 ---
@@ -215,7 +215,7 @@ hide:
     <div class="toolkit-desc">Authorized Active Directory assessment, Kerberos authentication triage, and attack-path enumeration.</div>
     <div class="toolkit-tools-label">Included Tools</div>
     <div class="toolkit-tags">
-      <span class="toolkit-tag">smbclient</span>
+      <span class="toolkit-tag">smbclient.py</span>
       <span class="toolkit-tag">impacket</span>
       <span class="toolkit-tag">ldapsearch</span>
       <span class="toolkit-tag">kinit</span>
@@ -341,7 +341,7 @@ haibox shell
   <div class="security-banner-content">
     <h4 id="security-notice-title">Alpha software: current limits</h4>
     <ul class="security-banner-list">
-      <li><strong>Image risk:</strong> dependency scans retain unresolved HIGH/CRITICAL findings.</li>
+      <li><strong>Image risk:</strong> dependency scans retain unresolved HIGH findings.</li>
       <li><strong>Default network:</strong> runners have no external connectivity.</li>
       <li><strong>Scoped profile:</strong> experimental forward-path prototype; host services and Docker's embedded DNS are not covered, and negative integration tests are incomplete.</li>
       <li><strong>VPN:</strong> runner routing and the kill switch are not implemented.</li>

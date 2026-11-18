@@ -26,8 +26,9 @@ tools:
   - masscan
   - netdiscover
   - impacket
-  - smbclient
+  - smbclient.py
   - ldapsearch
+  - drill
   - dnsrecon
   - exiftool
   - whois

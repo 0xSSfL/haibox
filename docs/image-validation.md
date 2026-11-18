@@ -305,7 +305,8 @@ in [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
 
 `osint` and `full` are built `FROM haibox/web-security:0.1.0`, so they inherit
 the rebuilt tools on their next build. Their recorded scan baselines predate
-this rebuild and stay stale for the Go modules until then.
+this rebuild and stay stale for the Go modules until then; they were rebuilt
+with it on 2026-11-17.
 
 ### 2026-11-08 rebuild (Debian 13 trixie, snapshot 20261108)
 
@@ -375,9 +376,9 @@ this as the remaining M1 blocker.
 |---|---|
 | Build | Passed; `core`, `network-security`, `web-security`, `ad-security`, `osint`, `full` |
 | `image verify` | Passed for all six images (18 / 12 / 15 / 5 / 6 / 31 tools as uid/gid 65534) |
-| Trivy HIGH/CRITICAL | **FAILED (open)** — 0 CRITICAL in every image; the HIGH residue is Debian dependency debt with no fixed version |
+| Trivy HIGH/CRITICAL | **FAILED (open)** — 0 CRITICAL in every image; the HIGH residue is Debian dependency debt, and none of the remaining advisories has a fix in the pinned trixie-security snapshot |
 | Trivy language-package findings | 0 in every image (Go binaries and the `dirsearch` Rust tree) |
-| Suppressed findings | 25 secret findings removed per image by the scoped ignore files; **0 vulnerability findings removed** |
+| Suppressed findings | 25 secret findings removed in each of the three images that carry a scoped ignore file (Web Security, OSINT, Full); **0 vulnerability findings removed** |
 
 This rebuild removes the last CRITICAL findings from the catalog. Two Debian
 packages carried every CRITICAL, and each was reachable only through one
@@ -386,9 +387,10 @@ package chain:
 - `liblmdb0` (CVE-2019-16224, CVE-2019-16225, CVE-2019-16227 CRITICAL, plus
   CVE-2019-16226, CVE-2019-16228, and CVE-2026-22185 HIGH) was pulled by
   `knot-dnsutils` through `libknot15` and by `samba-common-bin` through
-  `samba-libs` → `libldb2`. The Debian security tracker lists every one of
-  these as `open` for trixie **and** for sid and forky: upstream LMDB has not
-  shipped a fix, so no snapshot can remove them.
+  `samba-libs` → `libldb2`. The Debian security tracker lists the five 2019
+  LMDB advisories as `open` for trixie **and** for sid and forky: upstream
+  LMDB has not shipped a fix, so no snapshot can remove them. The sixth,
+  CVE-2026-22185 (HIGH), is fixed in sid and forky only (`0.9.35-1`).
 - `libxml2` (CVE-2026-6653 CRITICAL, plus seven HIGH) was pulled by
   `smbclient` through `libarchive13t64`. Its fix exists only in sid and forky
   (`2.14.5+dfsg`, `2.15.4+dfsg`), never in trixie.
@@ -419,10 +421,10 @@ and the 2026-11-17 rebuild compare as follows.
 |---|---|---|---|
 | `core` | 144 HIGH, 0 CRITICAL | 144 HIGH, 0 CRITICAL | unchanged |
 | `network-security` | 146 HIGH, 3 CRITICAL | 146 HIGH, 0 CRITICAL | −5 `liblmdb0`, +2 `ldnsutils`/`libldns3t64` |
-| `web-security` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −82 Go modules (2026-11-13 rebuild), −2 `pyo3`/`quinn-proto` |
+| `web-security` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries (2026-11-13 rebuild), −2 `pyo3`/`quinn-proto` |
 | `ad-security` | 226 HIGH, 4 CRITICAL | 214 HIGH, 0 CRITICAL | −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6` |
-| `osint` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −82 Go modules (2026-11-13 rebuild), −2 `pyo3`/`quinn-proto` |
-| `full` | 306 HIGH, 7 CRITICAL | 217 HIGH, 0 CRITICAL | −82 Go modules, −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6`, −2 `pyo3`/`quinn-proto`, +2 `ldnsutils`/`libldns3t64` |
+| `osint` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries (2026-11-13 rebuild), −2 `pyo3`/`quinn-proto` |
+| `full` | 306 HIGH, 7 CRITICAL | 217 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries, −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6`, −2 `pyo3`/`quinn-proto`, +2 `ldnsutils`/`libldns3t64` |
 
 The counts of the older artifacts differ from the numbers recorded in the
 2026-11-09 matrix because the Debian advisory feed grew after that scan; both
@@ -430,12 +432,20 @@ columns above are Trivy runs of the same scanner database on the same day, so
 the difference between them is the image and not the feed.
 
 The gate remains red. Every remaining HIGH finding is a Debian OS package
-whose advisory is `open` for trixie with no fixed version in trixie, sid, or
-forky, including the base layer itself: `debian:13-slim` at the pinned digest
-already carries 49 HIGH findings that no snapshot can remove. The scan gate
-was not made green by suppression, by `--ignore-unfixed`, or by a global
-ignore; it stays red until upstream ships the fixes or the base image
-changes. The residue and its reachability are analysed in
+whose advisory is still `open` in the trixie-security snapshot the catalog
+pins. Per image, 22 or 23 of the 41–43 distinct advisories are fixed in sid
+or forky — releases the catalog does not build from — and the remaining 19
+or 20 have no fix in any Debian release. The two advisories that did have a
+trixie fix (`apt` CVE-2026-109518 and `zlib` CVE-2026-85091, both in the base
+layer) were picked up by this rebuild, and the 2026-11-17 snapshot carries the
+same package versions as 2026-11-08, so no newer trixie snapshot removes
+more. The base layer is the bulk of the residue: the `debian:13-slim` digest
+carried 49 HIGH findings in the 2026-11-09 scan, and only the `apt` and
+`zlib` advisories above were ever fixable inside trixie.
+
+The scan gate was not made green by suppression, by `--ignore-unfixed`, or by
+a global ignore; it stays red until upstream ships the fixes or the base
+image changes. The residue and its reachability are analysed in
 [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
 
 Two upstream fixes that exist but were not applied are recorded as follow-ups
@@ -452,7 +462,7 @@ pinned tools.
 | Check | Core | Network Security | Web Security | AD Security | OSINT | Full |
 |---|---|---|---|---|---|---|
 | Build | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 |
-| Manifest-list digest | `sha256:1809fa72…8547f2` | `sha256:c7d13703…e15dc` | `sha256:8995f15d…83d789` | `sha256:97ce0d2a…57245f` | `sha256:1204be1d…b33356` | `sha256:fec2a94c…a066c6` |
+| Manifest-list digest | `sha256:1809fa72…8547f2` | `sha256:c7d13703…e15dc` | `sha256:8995f15d…83d789` | `sha256:f92caeb7…7dc024` | `sha256:1204be1d…b33356` | `sha256:50da3d8a…3677ac` |
 | `image verify` | Passed (18 tools) | Passed (12 tools) | Passed (15 tools) | Passed (5 tools) | Passed (6 tools) | Passed (31 tools) |
 | Trivy HIGH/CRITICAL | 144 (144 HIGH, 0 CRIT) | 146 (146 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 214 (214 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 217 (217 HIGH, 0 CRIT) |
 | Debian OS findings | 144 (144 HIGH, 0 CRIT) | 146 (146 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 214 (214 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 217 (217 HIGH, 0 CRIT) |
@@ -462,8 +472,8 @@ pinned tools.
 
 No catalog image carries a CRITICAL finding any more, and no language-package
 finding survives. Every remaining HIGH finding is a Debian OS package with no
-fixed version upstream, so every gate status stays open on dependency debt
-alone.
+fix in the trixie-security snapshot the catalog pins, so every gate status
+stays open on dependency debt alone.
 
 The previous matrix (2026-11-09) is kept below for history.
 
@@ -490,5 +500,7 @@ The previous Debian 12 image was built and scanned but is not the current
 artifact. It reported **232 HIGH/CRITICAL** vulnerability findings (22
 CRITICAL) plus 25 secret findings under `/opt/nuclei-templates`. The scoped
 suppression file removed all 25 secret findings and no vulnerability findings.
-Those package and Go-module findings remain open and are why the base moved to
-Debian 13 and the scan is not yet green.
+Those package and Go-module findings are why the base moved to Debian 13.
+The 2026-11-17 rebuild removed every CRITICAL finding and every
+language-package finding from the catalog; the scan is still not green on the
+Debian HIGH residue described above.

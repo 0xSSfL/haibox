@@ -47,7 +47,7 @@ Delivered:
 - [x] add the full CLI/TUI/colour/JSON/confirmation surface;
 - [x] build and scan every catalog image variant (`core`, `network-security`,
       `web-security`, `ad-security`, `osint`, `full`);
-- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian fixes; the last CRITICAL findings and every language-package finding were removed on 2026-11-17, and the remaining HIGH residue has no fixed version in trixie, sid, or forky);
+- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian fixes; the last CRITICAL findings and every language-package finding were removed on 2026-11-17, and none of the remaining HIGH advisories has a fix in the trixie-security snapshot the catalog pins);
 - [ ] optionally repeat on the KVM VM or dedicated server.
 
 **Exit criteria:** met for runtime verification; image digest and scan reports
@@ -59,8 +59,9 @@ Status on 2026-11-17: build, `image verify`, both integration tests, the network
 probe, the suppression-scope check, the CLI/TUI smoke tests, and the Trivy
 vulnerability baselines for all six catalog images (`core`, `network-security`,
 `web-security`, `ad-security`, `osint`, `full`) are recorded. `haibox image scan`
-fails the release gate on dependency findings (Debian 13 base packages and pinned
-Go tool modules). All reports and digests are recorded in
+fails the release gate on dependency findings (the Debian 13 base packages; the
+Go tool findings resolved in the 2026-11-13 rebuild). All reports and digests
+are recorded in
 [`docs/image-validation.md`](image-validation.md) and
 [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md). M1
 verification tasks are complete; the remaining scan gate blocker is dependency
@@ -79,8 +80,8 @@ them were resolved by rebuilding, not by suppressing the advisories:
   (pulled into `network-security` by `knot-dnsutils` and into `ad-security` by
   `samba-common-bin`, inherited by `full`) — **resolved on 2026-11-17** by
   replacing `knot-dnsutils` with `ldnsutils` and removing
-  `samba-common-bin`/`smbclient`; the upstream LMDB advisories have no fixed
-  version in trixie, sid, or forky, so the package chain had to go;
+  `samba-common-bin`/`smbclient`; the five 2019 upstream LMDB advisories have
+  no fixed version in trixie, sid, or forky, so the package chain had to go;
 - `CVE-2026-6653` in Debian `libxml2` (pulled into `ad-security` by
   `smbclient`, inherited by `full`) — **resolved on 2026-11-17** with the same
   removal; the fix exists only in sid and forky.
@@ -89,9 +90,13 @@ The remaining HIGH findings are all Debian OS packages in the shared base
 (`python3.13`, `util-linux`, `libexpat1`, `libsqlite3-0`, `curl`,
 `libpcap0.8t64`, `libacl1`, `libkrb5-3` and the rest of the Kerberos stack),
 which every catalog image inherits, plus the packages each variant adds. The
-Debian security tracker lists each of them as open for trixie, sid, and forky
-with no fixed version, and the pinned `debian:13-slim` base alone already
-carries 49 HIGH findings, so no snapshot bump removes them. Per-image counts
+Debian security tracker lists each of them as open in the trixie-security
+snapshot the catalog pins: 22 or 23 of the 41–43 distinct advisories per
+image are fixed only in sid or forky, which the catalog does not build from,
+and the remaining 19 or 20 have no fix in any Debian release. The pinned
+`debian:13-slim` base alone carried 49 HIGH findings in the 2026-11-09 scan,
+and only two of them (`apt` CVE-2026-109518 and `zlib` CVE-2026-85091) had a
+trixie fix; this rebuild picked both up. Per-image counts
 are in [`image-catalog.md`](image-catalog.md); they are analysed in
 [`vulnerability-risk-register.md`](vulnerability-risk-register.md) and are not
 suppressed.

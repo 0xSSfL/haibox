@@ -60,9 +60,9 @@ recorded separately in [`image-validation.md`](image-validation.md).
 | `core` | Passed 2026-11-17 | Passed: all 18 tools as uid/gid 65534 | 144 (144 H, 0 C) | `sha256:1809fa726cb1273b5901078ace7e5ddd3292599541c59f9064cbe177ef8547f2` |
 | `network-security` | Passed 2026-11-17 | Passed: all 12 tools as uid/gid 65534 | 146 (146 H, 0 C) | `sha256:c7d13703f3f89006f617f87d0c40868e8ad63460028a04fc94e4fe474a3e15dc` |
 | `web-security` | Passed 2026-11-17 (unfixable-package removal) | Passed: all 15 tools as uid/gid 65534 | 145 (145 H, 0 C) | `sha256:8995f15d6c850a142e8e26c2128af29e5ca929a76ab586b148d4029f5e83d789` |
-| `ad-security` | Passed 2026-11-17 | Passed: Impacket, LDAP, Kerberos, and nmap as uid/gid 65534 | 214 (214 H, 0 C) | `sha256:97ce0d2a5f57a39b6ce2c86f614aaf65f264905eb60cac0e14bf03c26757245f` |
+| `ad-security` | Passed 2026-11-17 | Passed: Impacket, LDAP, Kerberos, and nmap as uid/gid 65534 | 214 (214 H, 0 C) | `sha256:f92caeb7efced76d02e4ff8cef658797110bf501444a3c123a107406107dc024` |
 | `osint` | Passed 2026-11-17 | Passed: dnsrecon, exiftool, whois, subfinder, httpx, nuclei as uid/gid 65534 | 145 (145 H, 0 C) | `sha256:1204be1d3198c721e5c69b699edb0e7cd28f29140a3716286acb80e852b33356` |
-| `full` | Passed 2026-11-17 | Passed: 31 tools as uid/gid 65534 | 217 (217 H, 0 C) | `sha256:fec2a94cdad24073843b54ea6d00dab448f792f59a32b0a6219e381a42a066c6` |
+| `full` | Passed 2026-11-17 | Passed: 31 tools as uid/gid 65534 | 217 (217 H, 0 C) | `sha256:50da3d8a25d99ffc2c007573cd7800549ea6532d147ddbe4bc38c527973677ac` |
 | `gui` | Passed 2026-11-12 | Passed: xpra, python3-gobject, xterm, Xvfb, and socat as uid/gid 65534 | 0 (0 H, 0 C) — Grype fallback, Trivy cannot scan Fedora | `sha256:c504dfb334f5661084abf770f3ded63aace6ec5c4ca26dbad18c3646cc271c39` |
 
 All seven images build, verify, and have a recorded scan baseline. Web
@@ -82,8 +82,9 @@ package chains are gone. The Go-tool rebuild of 2026-11-13 had already removed
 every Go-module finding, and the `dirsearch` native Rust tree (the last
 language-package findings) is no longer shipped. No finding was suppressed:
 the underlying packages were removed or the unbuildable source was dropped.
-The remaining HIGH findings are Debian dependency debt with no fixed version
-in trixie, sid, or forky, so the release gate stays red. The reasoning, the
+The remaining HIGH findings are Debian dependency debt: none of them has a
+fix in the trixie-security snapshot the catalog pins, so the release gate
+stays red. The reasoning, the
 before/after measurements against the same scanner database, and the accepted
 residue are recorded in
 [`docs/image-validation.md`](image-validation.md) and
@@ -91,9 +92,8 @@ residue are recorded in
 
 The 2026-11-13 Web Security rebuild removed every finding in the seven Go
 binaries, so its row is current. OSINT and Full are built from
-`haibox/web-security:0.1.0` and inherit the rebuilt tools on their next
-build; their recorded rows still carry the Go-module findings of the previous
-base until then.
+`haibox/web-security:0.1.0` and were rebuilt with it on 2026-11-17, so
+their rows are current as well and carry no language-package finding.
 
 ## Build and verification
 
