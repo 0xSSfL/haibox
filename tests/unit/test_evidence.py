@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -277,3 +278,29 @@ def test_evidence_without_a_command_id_still_loads(tmp_path: Path) -> None:
 
     assert entry.command_id == ""
     assert EvidenceStore(tmp_path / "evidence").verify().valid
+
+
+def test_a_symlinked_parent_directory_is_refused(tmp_path: Path) -> None:
+    """O_NOFOLLOW covers the leaf; a swapped parent is the same trick one level up."""
+
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "capture.txt").write_text("host data", encoding="utf-8")
+    (tmp_path / "link").symlink_to(real)
+    store = EvidenceStore(tmp_path / "evidence")
+
+    # Either refusal is correct; what matters is that it does not read through
+    # the link. The lexical check catches this case before the open.
+    with pytest.raises(EvidenceError, match="symbolic link|without following a link"):
+        store.add(tmp_path / "link" / "capture.txt")
+    assert store.list() == []
+
+
+def test_a_fifo_source_is_refused_without_blocking(tmp_path: Path) -> None:
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    store = EvidenceStore(tmp_path / "evidence")
+
+    with pytest.raises(EvidenceError):
+        store.add(fifo)
+    assert store.list() == []

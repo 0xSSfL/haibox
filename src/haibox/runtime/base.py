@@ -178,11 +178,13 @@ class ContainerRuntime(Protocol):
 
     def create_vpn_gateway(self, spec: VpnGatewaySpec) -> str: ...
 
-    def reverify_container(self, spec: ContainerSpec) -> None:
-        """Re-check an existing runner's boundary before it is started again.
+    def reverify_container(self, spec: ContainerSpec, *, scope_hash: str = "") -> str:
+        """Re-check an existing runner before it is started again.
 
-        A runner's network policy is established at creation; a scope that was
-        re-bound since then must not be inherited by the next start.
+        Returns the container ID that was verified, so the caller starts that
+        exact container rather than re-resolving a mutable name.  ``scope_hash``
+        is the hash of the scope the caller already validated; the adapter must
+        refuse if the scope on disk no longer hashes to it.
         """
         ...
 

@@ -187,7 +187,7 @@ class CommandLog:
             # which would split a valid record in two.
             with self.path.open(encoding="utf-8", newline="\n") as handle:
                 lines = list(handle)
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             raise AuditError(f"cannot read command log {self.path}: {exc}") from exc
         entries: list[dict[str, Any]] = []
         for line in lines:
@@ -238,6 +238,19 @@ class CommandLog:
         if audit is None:
             return result
 
+        # The back-links are evidence only if the chain carrying them is
+        # intact: a re-hashed audit log could otherwise vouch for a rewritten
+        # command log entry by entry.
+        audit_state = audit.verify()
+        if not audit_state.valid:
+            return CommandLogVerification(
+                valid=False,
+                entries=len(entries),
+                last_hash=previous,
+                error=f"the audit chain is broken: {audit_state.error}",
+                audit_linked=False,
+            )
+
         by_id = {str(entry.get("id")): entry for entry in entries}
         recorded: dict[str, int] = {}
         for audit_entry in audit.read():
@@ -257,7 +270,20 @@ class CommandLog:
             if not command_hash and not command_id:
                 # Rows written before the command log existed carry only the
                 # container and the argv; they are history, not a broken link.
-                continue
+                # Require that shape, so a row that lost its link fields (an edit
+                # or a truncated write) is reported instead of skipped.
+                if set(data) <= {"container", "command"} and {"container", "command"} <= set(data):
+                    continue
+                return CommandLogVerification(
+                    valid=False,
+                    entries=len(entries),
+                    last_hash=previous,
+                    error=(
+                        f"audit seq {audit_entry.get('seq')} has no command link "
+                        "and is not a legacy row"
+                    ),
+                    audit_linked=False,
+                )
             linked = by_id.get(command_id)
             # The hash alone is not the link: an audit entry could carry a correct
             # hash next to the wrong id, sequence, or engagement, and the report

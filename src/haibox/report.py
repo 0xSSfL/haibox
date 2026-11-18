@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from haibox.audit import AuditLog
+from haibox.audit import AuditLog, AuditVerification
 from haibox.commandlog import CommandLog, CommandLogVerification
 from haibox.engagement import EngagementManager
 from haibox.errors import AuditError, ReportError
@@ -115,17 +115,24 @@ def _evidence_section(
 
 
 def _audit_section(
-    log: AuditLog, commands: CommandLogVerification | None = None
+    verification: AuditVerification, commands: CommandLogVerification | None = None
 ) -> list[str]:
-    verification = log.verify()
     if not verification.entries and verification.valid:
         return ["## Audit", "", "_No audit entries._", ""]
+    if verification.valid:
+        state = "valid"
+    elif verification.error and not verification.entries:
+        # An unreadable file has no entries to show: say so instead of claiming
+        # that a chain with nothing in it is broken.
+        state = "unreadable"
+    else:
+        state = "BROKEN"
     lines = [
         "## Audit",
         "",
         f"Entries: {verification.entries}",
         "",
-        f"Hash chain: **{'valid' if verification.valid else 'BROKEN'}**",
+        f"Hash chain: **{state}**",
         "",
     ]
     if verification.error:
@@ -288,6 +295,16 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
         command_verification = CommandLogVerification(
             valid=False, entries=0, last_hash="", error=str(exc)
         )
+    try:
+        audit_entries = audit.read()
+        audit_verification = audit.verify()
+    except AuditError as exc:
+        # Same rule as the command log: the report says the chain could not be
+        # read instead of failing, and no timeline row claims its authority.
+        audit_entries = []
+        audit_verification = AuditVerification(
+            valid=False, entries=0, last_hash="", error=str(exc)
+        )
     findings = sorted(
         FindingStore(paths.findings_file(engagement_id).parent).list(),
         key=lambda entry: (_SEVERITY_ORDER[entry.severity], entry.id),
@@ -303,7 +320,7 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
         command_ids = set()
         timeline_commands = []
     lines.extend(_evidence_section(evidence_store, evidence, command_ids))
-    lines.extend(_audit_section(audit, command_verification))
+    lines.extend(_audit_section(audit_verification, command_verification))
     lines.extend(
         _findings_section(
             findings,
@@ -311,7 +328,7 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
             command_ids,
         )
     )
-    lines.extend(_timeline_section(evidence, timeline_commands, findings, audit.read()))
+    lines.extend(_timeline_section(evidence, timeline_commands, findings, audit_entries))
     lines.extend(_recommendations_section(findings))
     return "\n".join(lines)
 

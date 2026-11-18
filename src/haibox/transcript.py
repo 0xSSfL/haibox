@@ -61,6 +61,27 @@ def transcript_name(prefix: str = "session") -> str:
     return f"{prefix}-{stamp[:15]}Z-{token_hex(2)}.log"
 
 
+def reserve_name(dir_fd: int, prefix: str = "session") -> str:
+    """Claim a transcript name in the workspace before the recorder writes it.
+
+    The name is predictable enough that a runner could plant a symlink where the
+    transcript will appear.  Creating the file with ``O_EXCL`` makes that plant a
+    collision the host notices, and the retry picks a name the runner has not
+    seen.  ``script`` truncates the empty file when it starts.
+    """
+
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(5):
+        name = transcript_name(prefix)
+        try:
+            fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        return name
+    raise EvidenceError("could not reserve a transcript name in the workspace")
+
+
 def container_path(name: str) -> str:
     return f"{CONTAINER_LOG_DIR}/{name}"
 
@@ -208,8 +229,10 @@ def _remove(path: Path) -> bool:
     return True
 
 
+# Both the reserved shape and the pre-reservation shape have to be swept: an
+# interrupted session can leave a transcript written by the older version.
 _TRANSCRIPT_NAME_RE = re.compile(
-    r"^(?:run|shell|session)-\d{8}T\d{6,7}Z-[0-9a-f]{4}\.log$"
+    r"^(?:run|shell|session)-\d{8}T\d{6,7}Z(?:-[0-9a-f]{4})?\.log$"
 )
 
 
@@ -266,14 +289,15 @@ def capture(
     name = name.rsplit("/", 1)[-1]
     data: bytes | None = None
     error: str | None = None
-    try:
-        data = read_untrusted(name, dir_fd=dir_fd)
-    except (OSError, EvidenceError) as exc:
-        error = str(exc)
     evidence: EvidenceEntry | None = None
     redactions = 0
-    if data is not None:
-        try:
+    removed = False
+    # The raw transcript must not survive this function on any path, so the
+    # unlink lives in `finally`: an unexpected exception in redaction or storage
+    # is exactly when the file would otherwise be left behind.
+    try:
+        data = read_untrusted(name, dir_fd=dir_fd)
+        if data:
             redacted, redactions = redact_bytes(data)
             evidence = store.add_bytes(
                 redacted,
@@ -282,16 +306,15 @@ def capture(
                 tags=["transcript"],
                 command_id=command_id,
             )
-        except (OSError, EvidenceError) as exc:
-            error = str(exc)
-    try:
-        os.unlink(name, dir_fd=dir_fd)
-        removed = True
-    except FileNotFoundError:
-        removed = False
-    except OSError:
-        removed = False
-    if error is None and evidence is None:
+    except (OSError, EvidenceError) as exc:
+        error = str(exc)
+    finally:
+        try:
+            os.unlink(name, dir_fd=dir_fd)
+            removed = True
+        except OSError:
+            removed = False
+    if error is None and evidence is None and data:
         error = "transcript was not stored"
     return TranscriptResult(
         source_name=name,

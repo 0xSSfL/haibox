@@ -18,6 +18,7 @@ from haibox.errors import ContainerError
 from haibox.models import Engagement
 from haibox.runtime.base import ContainerRuntime
 from haibox.runtime.spec import ContainerSpec, ensure_workspace_ownership
+from haibox.scope import compute_scope_hash
 
 container_app = typer.Typer(help="Manage engagement containers.")
 console = Console()
@@ -33,8 +34,10 @@ def _spec(obj: AppContext, engagement: Engagement) -> ContainerSpec:
 
 def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerRuntime, str]:
     # Fail closed before any container work: an unbound, expired, or drifted
-    # scope must not be able to reach a runner.
-    EngagementManager(obj.paths).require_active_scope(engagement.id)
+    # scope must not be able to reach a runner. The hash is carried into the
+    # revalidation so the policy is applied to the scope that was checked.
+    scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
+    scope_hash = compute_scope_hash(scope)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     info = runtime.inspect_container_optional(spec.name)
@@ -48,10 +51,13 @@ def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerR
         )
     if info is not None and not info.running:
         # A stopped runner keeps the policy from its creation; the scope may
-        # have been re-bound since. Revalidate before it runs again.
-        runtime.reverify_container(spec)
+        # have been re-bound since. Revalidate before it runs again, and start
+        # the ID that was verified rather than the mutable name.
+        target = runtime.reverify_container(spec, scope_hash=scope_hash)
+    else:
+        target = spec.name
     if info is None or not info.running:
-        runtime.start_container(spec.name)
+        runtime.start_container(target)
         obj.audit(
             "container.started",
             engagement=engagement.id,
@@ -93,11 +99,12 @@ def container_start(
 
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
-    EngagementManager(obj.paths).require_active_scope(engagement.id)
+    scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
-    runtime.reverify_container(spec)
-    runtime.start_container(spec.name)
+    # Start the container that was verified, not a name that can be re-pointed.
+    target = runtime.reverify_container(spec, scope_hash=compute_scope_hash(scope))
+    runtime.start_container(target)
     obj.audit("container.started", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Started [bold]{spec.name}[/bold]")
 
@@ -127,11 +134,11 @@ def container_restart(
 
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
-    EngagementManager(obj.paths).require_active_scope(engagement.id)
+    scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
-    runtime.reverify_container(spec)
-    runtime.restart_container(spec.name)
+    target = runtime.reverify_container(spec, scope_hash=compute_scope_hash(scope))
+    runtime.restart_container(target)
     obj.audit("container.restarted", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Restarted [bold]{spec.name}[/bold]")
 

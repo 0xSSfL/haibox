@@ -343,3 +343,14 @@ def test_timeline_without_recorded_activity(prepared_paths, engagement) -> None:
     text = render_markdown(prepared_paths, "demo")
     assert "_No activity recorded._" in text
     assert "| Timestamp | Source | Event |" not in text
+
+
+def test_report_states_an_unreadable_audit_log(prepared_paths, engagement) -> None:
+    """A report is most useful exactly when a log cannot be read."""
+
+    prepared_paths.engagement_audit_file("demo").write_bytes(b"\xff\xfe broken\n")
+
+    text = render_markdown(prepared_paths, "demo")
+
+    assert "Hash chain: **unreadable**" in text
+    assert "Command log:" in text

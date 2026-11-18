@@ -39,7 +39,7 @@ from haibox.transcript import (
     container_path,
     open_log_dir,
     purge_stale,
-    transcript_name,
+    reserve_name,
     wrap_argv,
     wrap_interactive,
 )
@@ -139,15 +139,20 @@ def _recorder_available(runtime: ContainerRuntime, container: str) -> bool:
     return result.exit_code == 0
 
 
-def _prepare_log_dir(obj: AppContext, engagement: Engagement) -> bool:
-    """Create and sweep the log directory before the recorder runs."""
+def _prepare_log_dir(obj: AppContext, engagement: Engagement, *, prefix: str) -> str:
+    """Create and sweep the log directory, then claim a transcript name.
+
+    The claimed name is returned, or "" when the directory cannot be used.  It
+    is reserved exclusively so a runner cannot plant a symlink where the
+    recorder is about to write.
+    """
 
     try:
-        with _log_dir(obj, engagement):
-            return True
-    except HAIBOXError as exc:
+        with _log_dir(obj, engagement) as dir_fd:
+            return reserve_name(dir_fd, prefix)
+    except (OSError, HAIBOXError) as exc:
         ui.warn(f"cannot prepare the log directory: {exc}")
-        return False
+        return ""
 
 
 def _capture_transcript(
@@ -294,9 +299,9 @@ def open_shell(
         data={"container": name, "transcript": transcript},
     )
     capture_name = ""
-    if transcript and _prepare_log_dir(obj, engagement):
+    if transcript:
         if _recorder_available(runtime, name):
-            capture_name = transcript_name("shell")
+            capture_name = _prepare_log_dir(obj, engagement, prefix="shell")
         else:
             ui.warn("'script' is unavailable in the runner; the session is not recorded")
     obj.audit(
@@ -421,9 +426,9 @@ def run(
             "refusing to run: the engagement scope changed after the gate was evaluated"
         )
     capture_name = ""
-    if transcript and _prepare_log_dir(obj, engagement):
+    if transcript:
         if _recorder_available(runtime, name):
-            capture_name = transcript_name("run")
+            capture_name = _prepare_log_dir(obj, engagement, prefix="run")
         else:
             ui.warn("'script' is unavailable in the runner; the command is not recorded")
     obj.audit(

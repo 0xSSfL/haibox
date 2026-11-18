@@ -108,10 +108,13 @@ def _report_diff(diff: ScopeDiff) -> None:
         table.add_row("[haibox.err]allowed removed[/haibox.err]", escape(entry))
     for entry in diff.removed_excluded:
         table.add_row("[haibox.ok]excluded removed[/haibox.ok]", escape(entry))
+    # A port list is an allow-list: adding one removes destinations, so it
+    # narrows, and removing one widens. Labelling them the other way round
+    # would show a widening change as a green one.
     for port in diff.added_ports:
-        table.add_row("[haibox.ok]port added[/haibox.ok]", str(port))
+        table.add_row("[haibox.warn]port restriction added[/haibox.warn]", str(port))
     for port in diff.removed_ports:
-        table.add_row("[haibox.err]port removed[/haibox.err]", str(port))
+        table.add_row("[haibox.ok]port restriction removed[/haibox.ok]", str(port))
     if diff.notes_changed:
         table.add_row("[haibox.info]notes changed[/haibox.info]", "-")
     if diff.authorized_by_changed:
@@ -344,9 +347,16 @@ def scope_diff(
                     "changed": diff.changed,
                     "added": list(diff.added),
                     "removed": list(diff.removed),
+                    "added_allowed": list(diff.added_allowed),
+                    "added_excluded": list(diff.added_excluded),
+                    "removed_allowed": list(diff.removed_allowed),
+                    "removed_excluded": list(diff.removed_excluded),
                     "added_ports": list(diff.added_ports),
                     "removed_ports": list(diff.removed_ports),
                     "notes_changed": diff.notes_changed,
+                    "authorized_by_changed": diff.authorized_by_changed,
+                    "authorization_ref_changed": diff.authorization_ref_changed,
+                    "window_changed": diff.window_changed,
                     "valid": validation.valid,
                     "errors": list(validation.errors),
                 },

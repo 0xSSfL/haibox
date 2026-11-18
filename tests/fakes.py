@@ -175,36 +175,43 @@ class FakeRuntime:
         return container_id
 
     def _container(self, name: str) -> ContainerInfo:
-        try:
-            return self.containers[name]
-        except KeyError as exc:
-            raise ContainerError(f"container not found: {name}") from exc
+        # Docker accepts a container ID wherever it accepts a name, and the CLI
+        # starts the ID that revalidation returned.
+        for key, info in self.containers.items():
+            if name in (key, info.id, info.name):
+                return info
+        raise ContainerError(f"container not found: {name}")
 
-    def reverify_container(self, spec) -> None:
-        self._record("reverify_container", spec)
+    def reverify_container(self, spec, *, scope_hash: str = "") -> str:
+        self._record("reverify_container", spec, scope_hash)
+        info = self._container(spec.name)
+        return info.id
 
     def start_container(self, name: str) -> None:
         self._record("start_container", name)
-        self.containers[name] = dataclasses.replace(
-            self._container(name), state="running", status="Up"
+        info = self._container(name)
+        self.containers[info.name] = dataclasses.replace(
+            info, state="running", status="Up"
         )
 
     def stop_container(self, name: str, timeout: int = 10) -> None:
         self._record("stop_container", name, timeout)
-        self.containers[name] = dataclasses.replace(
-            self._container(name), state="exited", status="Exited"
+        info = self._container(name)
+        self.containers[info.name] = dataclasses.replace(
+            info, state="exited", status="Exited"
         )
 
     def restart_container(self, name: str) -> None:
         self._record("restart_container", name)
-        self.containers[name] = dataclasses.replace(
-            self._container(name), state="running", status="Up"
+        info = self._container(name)
+        self.containers[info.name] = dataclasses.replace(
+            info, state="running", status="Up"
         )
 
     def remove_container(self, name: str, force: bool = False) -> None:
         self._record("remove_container", name, force)
-        self._container(name)
-        del self.containers[name]
+        info = self._container(name)
+        del self.containers[info.name]
 
     def inspect_container(self, name: str) -> ContainerInfo:
         self._record("inspect_container", name)

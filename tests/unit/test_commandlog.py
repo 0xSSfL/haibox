@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -270,13 +271,98 @@ def test_two_sensitive_flags_do_not_expose_the_second_value() -> None:
 
 
 def test_a_shell_quoted_value_is_redacted_whole() -> None:
-    # A transcript wrapper passes the command as one shell string, so the
-    # text patterns have to treat the quotes as part of the value.
-    for text in (
+    # A transcript wrapper passes the command as one shell string, so the text
+    # redaction has to delimit shell words, not stop at the first space.
+    cases = [
         "curl --password 'my secret' https://x",
         'curl --password="my secret" https://x',
         "curl --passphrase 'my secret' https://x",
-    ):
+        # shlex writes an apostrophe inside a value as adjacent segments; build
+        # the case with shlex so the literal cannot drift from what it produces.
+        f"tool --password {shlex.join([chr(105) + chr(116) + chr(39) + 's secret'])} -o out",
+        # An escaped quote must not end the value.
+        'tool --password "say \\"hi\\" there" x',
+    ]
+    for text in cases:
         redacted = redact_text(text)
-        assert "secret" not in redacted
-        assert REDACTED in redacted
+        assert "secret" not in redacted, text
+        assert "hi" not in redacted, text
+        assert REDACTED in redacted, text
+
+
+def test_a_missing_credential_value_does_not_consume_the_next_option() -> None:
+    # `--token` has no value; `--port 443` is a real option and must survive so
+    # the next flag's value is still redacted.
+    assert redact_text("tool --token --port 443") == "tool --token --port 443"
+    assert redact_text("tool --token --password abc") == (
+        "tool --token --password ***REDACTED***"
+    )
+
+
+def test_a_broken_audit_chain_voids_every_back_link(tmp_path: Path) -> None:
+    """A self-consistent command log proves nothing over a rewritten audit log."""
+
+    log = AuditLog(tmp_path / "audit.jsonl")
+    commands = CommandLog(tmp_path / "commands.jsonl")
+    entry = commands.append(
+        engagement="demo",
+        container="haibox-demo",
+        argv=["nmap", "-sV", "10.10.0.5"],
+        action_class="enumerate",
+        exit_code=0,
+    )
+    log.append(
+        "command.executed",
+        engagement="demo",
+        data={
+            "command_id": entry.id,
+            "command_seq": entry.seq,
+            "command_hash": entry.hash,
+        },
+    )
+    assert commands.verify(log).valid
+
+    # Rewrite the audit row so the chain no longer validates, keeping the link.
+    rows = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    rows[0]["data"]["command_hash"] = "0" * 64
+    (tmp_path / "audit.jsonl").write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+    )
+
+    verification = commands.verify(log)
+    assert not verification.valid
+    assert "audit chain" in verification.error
+
+
+def test_a_row_that_lost_its_link_fields_is_not_skipped(tmp_path: Path) -> None:
+    log = AuditLog(tmp_path / "audit.jsonl")
+    commands = CommandLog(tmp_path / "commands.jsonl")
+    commands.append(
+        engagement="demo",
+        container="haibox-demo",
+        argv=["nmap", "-sV", "10.10.0.5"],
+        action_class="enumerate",
+        exit_code=0,
+    )
+    # Shaped like the pre-command-log rows except for one extra field, which is
+    # exactly what an edit would leave behind.
+    log.append(
+        "command.executed",
+        engagement="demo",
+        data={"container": "haibox-demo", "command": ["nmap"], "action_class": "enumerate"},
+    )
+
+    verification = commands.verify(log)
+
+    assert not verification.valid
+    assert "not a legacy row" in verification.error
+
+
+def test_an_undecodable_command_log_is_an_error_not_a_crash(tmp_path: Path) -> None:
+    from haibox.errors import AuditError
+
+    path = tmp_path / "commands.jsonl"
+    path.write_bytes(b"\xff\xfe not utf-8\n")
+
+    with pytest.raises(AuditError, match="cannot read command log"):
+        CommandLog(path).read()

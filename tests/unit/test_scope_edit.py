@@ -198,3 +198,42 @@ def test_scope_diff_exits_zero_when_identical(
 
     assert result.exit_code == 0, result.output
     assert "no differences" in result.output
+
+
+def test_scope_diff_json_splits_widening_from_narrowing(
+    prepared_paths: Paths, engagement, cli_runner
+) -> None:
+    """`added` alone cannot say whether the change widens or narrows."""
+
+    proposed = _scope_file(
+        prepared_paths.data_dir,
+        allowed=["10.10.20.6"],
+        excluded=["10.10.20.7"],
+        allowed_ports=[443],
+    )
+
+    # --json is a root option and has to come before the subcommand.
+    result = invoke(cli_runner, prepared_paths, "--json", "scope", "diff", str(proposed))
+
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["added_allowed"] == ["10.10.20.6"]
+    assert payload["removed_allowed"] == ["10.10.20.5"]
+    assert payload["added_excluded"] == ["10.10.20.7"]
+    assert payload["removed_excluded"] == []
+
+
+def test_scope_diff_labels_a_port_list_as_a_restriction(
+    prepared_paths: Paths, engagement, cli_runner
+) -> None:
+    """Adding a port entry removes destinations, so it is not a green change."""
+
+    proposed = _scope_file(
+        prepared_paths.data_dir, allowed=["10.10.20.5"], allowed_ports=[443, 80]
+    )
+
+    result = invoke(cli_runner, prepared_paths, "scope", "diff", str(proposed))
+
+    assert result.exit_code == 1
+    assert "port restriction added" in result.output
+    assert "port added" not in result.output

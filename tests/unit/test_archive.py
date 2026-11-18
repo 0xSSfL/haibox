@@ -276,3 +276,52 @@ def test_restored_evidence_stays_read_only(
     assert EvidenceStore(prepared_paths.evidence_dir("copy")).verify().valid
     for path in (prepared_paths.evidence_dir("copy")).glob("ev-*"):
         assert path.stat().st_mode & 0o777 == 0o400
+
+
+def test_import_refuses_a_scope_the_archived_chain_never_bound(
+    prepared_paths: Paths, engagement, tmp_path: Path
+) -> None:
+    """A consistent snapshot is not authorisation; the chain has to carry it."""
+
+    _prepare(prepared_paths, engagement, tmp_path, evidence=False)
+    report = export_engagement(prepared_paths, "demo")
+    log = prepared_paths.engagement_audit_file("demo")
+    entries = [json.loads(line) for line in log.read_text().splitlines()]
+    # Strip the binding from every scope event and re-hash the chain, so it is
+    # self-consistent and simply never attested this snapshot.
+    kept = []
+    for entry in entries:
+        data = entry.get("data")
+        if isinstance(data, dict) and "scope_hash" in data:
+            entry = {**entry, "data": {k: v for k, v in data.items() if k != "scope_hash"}}
+        kept.append(entry)
+    import hashlib
+
+    from haibox.audit import GENESIS_HASH, _hash_payload
+
+    previous = GENESIS_HASH
+    rebuilt: list[str] = []
+    for seq, entry in enumerate(kept, start=1):
+        entry = {key: value for key, value in entry.items() if key != "hash"}
+        entry["seq"] = seq
+        entry["prev_hash"] = previous
+        entry["hash"] = _hash_payload(entry)
+        previous = entry["hash"]
+        rebuilt.append(json.dumps(entry))
+    replacement = ("\n".join(rebuilt) + "\n").encode("utf-8")
+
+    _rewrite(
+        report.path,
+        replace={"audit.jsonl": replacement},
+        patch_files=lambda files: [
+            {**item, "size": len(replacement), "sha256": hashlib.sha256(replacement).hexdigest()}
+            if item["path"] == "audit.jsonl"
+            else item
+            for item in files
+        ],
+        patch_manifest={"audit": {"entries": len(kept), "last_hash": previous}},
+    )
+
+    with pytest.raises(ArchiveError, match="does not attest"):
+        import_engagement(prepared_paths, report.path, as_id="restored")
+    assert not prepared_paths.engagement_dir("restored").exists()

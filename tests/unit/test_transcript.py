@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from haibox.transcript import (
     purge_stale,
     read_untrusted,
     redact_bytes,
+    reserve_name,
     transcript_name,
     wrap_argv,
     wrap_interactive,
@@ -34,8 +36,9 @@ FIXED_NAME = "session-test.log"
 
 @pytest.fixture
 def fixed_transcript_name(monkeypatch: pytest.MonkeyPatch) -> str:
+    # The name is claimed through `reserve_name`, which draws it here.
     monkeypatch.setattr(
-        "haibox.cli.execution_cmd.transcript_name",
+        "haibox.transcript.transcript_name",
         lambda prefix="session": FIXED_NAME,
     )
     return FIXED_NAME
@@ -494,3 +497,61 @@ def test_workspace_log_directory_is_private(
 
     log_dir = paths.workspace_dir(engagement.id) / "logs"
     assert log_dir.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_transcript_name_is_reserved_exclusively(tmp_path: Path) -> None:
+    """A runner that plants a file at the predicted name must lose the race."""
+
+    directory = tmp_path / "logs"
+    directory.mkdir()
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        first = reserve_name(dir_fd, "run")
+        second = reserve_name(dir_fd, "run")
+        assert first != second
+        planted = transcript_name("run")
+        (directory / planted).symlink_to("/etc/passwd")
+        third = reserve_name(dir_fd, "run")
+        assert third not in {first, second, planted}
+        assert not (directory / third).is_symlink()
+    finally:
+        os.close(dir_fd)
+
+
+def test_purge_sweeps_the_pre_reservation_name_shape(tmp_path: Path) -> None:
+    directory = tmp_path / "logs"
+    directory.mkdir()
+    stale = directory / "run-20240101T000000Z.log"
+    stale.write_text("old\n", encoding="utf-8")
+    os.utime(stale, (0, 0))
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert purge_stale(dir_fd, now=time.time()) == 1
+    finally:
+        os.close(dir_fd)
+    assert not stale.exists()
+
+
+def test_capture_removes_the_transcript_even_when_storage_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "logs"
+    directory.mkdir()
+    name = "run-20240101T000000Z-abcd.log"
+    (directory / name).write_text("raw transcript\n", encoding="utf-8")
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("storage bug")
+
+    monkeypatch.setattr("haibox.transcript.EvidenceStore.add_bytes", explode)
+    try:
+        with pytest.raises(RuntimeError, match="storage bug"):
+            capture(
+                EvidenceStore(tmp_path / "evidence"),
+                name,
+                dir_fd=dir_fd,
+            )
+    finally:
+        os.close(dir_fd)
+    assert not (directory / name).exists()

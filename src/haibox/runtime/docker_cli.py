@@ -13,7 +13,7 @@ import subprocess
 from collections.abc import Callable
 from typing import Any
 
-from haibox.errors import ContainerError, RuntimeFailure
+from haibox.errors import ContainerError, RuntimeFailure, ScopeError
 from haibox.models import DockerSettings, NetworkProfile, Scope
 from haibox.policy.nftables import NftablesPolicy
 from haibox.policy.scope_rules import network_rules
@@ -29,7 +29,7 @@ from haibox.runtime.base import (
 from haibox.runtime.process import CommandRunner, ProcessResult, SubprocessRunner
 from haibox.runtime.spec import ContainerSpec
 from haibox.runtime.vpn_spec import VpnGatewaySpec
-from haibox.scope import load_scope
+from haibox.scope import compute_scope_hash, load_scope
 from haibox.utils.redact import redact_args, redact_text
 
 _NAME_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
@@ -825,30 +825,47 @@ class DockerCli:
                 + "; ".join(problems)
             )
 
-    def reverify_container(self, spec: ContainerSpec) -> None:
-        """Re-run the scoped enforcement checks for an existing runner.
+    def reverify_container(self, spec: ContainerSpec, *, scope_hash: str = "") -> str:
+        """Re-run the checks for an existing runner and return its ID.
 
         Creation is not the last moment a scope can change: `scope edit` plus
         `scope bind` can bind a narrower scope while a runner is stopped, and
-        starting it again would otherwise run under the old policy.
+        starting it again would otherwise run under the old policy. The caller
+        starts the returned ID, so a name re-pointed in between cannot make this
+        verification describe one container and the start act on another.
         """
 
         engagement_id = spec.labels["haibox.engagement"]
         # Verify the container before re-applying policy: a foreign, unmanaged,
-        # or missing container must never cause nftables writes, and a container
-        # attached elsewhere is not this spec's runner.
+        # or missing container must never cause nftables writes.
         if self.inspect_container_optional(spec.name) is None:
             raise ContainerError(f"container {spec.name!r} does not exist")
         info = self._require_managed_container(spec.name, engagement_id)
-        if spec.network != "none" and spec.network not in info.networks:
+        # The network configuration must be exactly the specified one: an extra
+        # attachment is another way out of the engagement boundary.
+        expected = () if spec.network == "none" else (spec.network,)
+        if tuple(sorted(info.networks)) != tuple(sorted(expected)):
             raise ContainerError(
-                f"refusing to start {spec.name!r}: it is not attached to the "
-                f"engagement network {spec.network!r}"
+                f"refusing to start {spec.name!r}: it is attached to "
+                f"{list(info.networks) or 'no network'}, expected "
+                f"{list(expected) or 'no network'}"
+            )
+        if spec.network != "none" and info.network_mode != spec.network:
+            raise ContainerError(
+                f"refusing to start {spec.name!r}: its network mode is "
+                f"{info.network_mode!r}, expected {spec.network!r}"
             )
         if spec.network_profile != "scoped" or spec.network == "none":
-            return
+            return info.id
         self._require_network_profile(self.network_inspect(spec.network), "scoped")
-        self._require_scoped_enforcement(spec, engagement_id, self._scoped_scope(spec))
+        scope = self._scoped_scope(spec)
+        if scope_hash and compute_scope_hash(scope) != scope_hash:
+            raise ScopeError(
+                "the scope file changed after it was validated; refusing to "
+                "apply a policy for a scope the engagement did not attest"
+            )
+        self._require_scoped_enforcement(spec, engagement_id, scope)
+        return info.id
 
     def start_container(self, name: str) -> None:
         self._require_managed_container(name)

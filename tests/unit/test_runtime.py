@@ -639,6 +639,71 @@ def test_reverify_container_does_not_touch_the_policy_for_an_isolated_runner(
     assert not any("network" in call for call in runner.calls)
 
 
+def test_reverify_container_refuses_an_extra_attachment(spec: ContainerSpec) -> None:
+    """An extra network is another way out of the engagement boundary."""
+
+    scoped_spec = dataclasses.replace(spec, network_profile="scoped")
+    attached = _payload(scoped_spec)
+    attached["NetworkSettings"] = {
+        "Networks": {
+            scoped_spec.network: {"NetworkID": "network-id"},
+            "haibox-platform": {"NetworkID": "platform-id"},
+        }
+    }
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if "inspect" in args:
+            return process_ok(json.dumps([attached]))
+        return process_ok()
+
+    cli, runner = _cli(handler, network_profile="scoped")
+
+    with pytest.raises(ContainerError, match="attached to"):
+        cli.reverify_container(scoped_spec)
+    assert not any(call[:1] == ["nft"] for call in runner.calls)
+
+
+def test_reverify_container_refuses_a_scope_that_changed_after_validation(
+    spec: ContainerSpec,
+) -> None:
+    """The caller validates one scope; the adapter must not apply another."""
+
+    scoped_spec = dataclasses.replace(spec, network_profile="scoped")
+    attached = _payload(scoped_spec)
+    attached["NetworkSettings"] = {
+        "Networks": {scoped_spec.network: {"NetworkID": "network-id"}}
+    }
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if "network" in args and "inspect" in args:
+            return process_ok(_network_payload(network_profile="scoped", internal=True))
+        if "inspect" in args:
+            return process_ok(json.dumps([attached]))
+        return process_ok()
+
+    cli, _runner = _cli(handler, network_profile="scoped")
+
+    with pytest.raises(ScopeError, match="changed after it was validated"):
+        cli.reverify_container(scoped_spec, scope_hash="f" * 64)
+
+
+def test_reverify_container_returns_the_identity_it_verified(spec: ContainerSpec) -> None:
+    attached = _payload(spec)
+    attached["NetworkSettings"] = {"Networks": {spec.network: {"NetworkID": "n"}}}
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        del kwargs
+        if "inspect" in args:
+            return process_ok(json.dumps([attached]))
+        return process_fail("unexpected")
+
+    cli, _runner = _cli(handler)
+
+    assert cli.reverify_container(spec) == "a" * 64
+
+
 def test_reverify_container_refuses_a_missing_container(spec: ContainerSpec) -> None:
     """A missing container must not trigger a policy write before `start` fails."""
 
