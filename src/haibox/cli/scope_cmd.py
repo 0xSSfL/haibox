@@ -23,6 +23,7 @@ from haibox.cli.context import AppContext, get_context
 from haibox.engagement import EngagementManager
 from haibox.errors import ScopeError
 from haibox.models import Scope
+from haibox.runtime.egress_lifecycle import refresh_egress_proxy
 from haibox.scope import ScopeDiff, ScopeMatcher, diff_scopes, scope_to_json, validate_scope
 from haibox.utils.time import iso_now
 
@@ -123,9 +124,7 @@ def scope_check(
     ctx: typer.Context,
     target: str = typer.Argument(..., help="Host, URL, IP, or CIDR member to check."),
     port: int | None = typer.Option(None, "--port", "-p", help="Target port."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """Evaluate a target against the engagement scope."""
 
@@ -189,9 +188,7 @@ def scope_validate(
 def scope_diff(
     ctx: typer.Context,
     file: str = typer.Argument(..., help="Proposed scope file to compare against."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """Compare the engagement scope with a proposed scope file.
 
@@ -288,5 +285,18 @@ def scope_edit(
             "at": iso_now(),
         },
     )
+    # The proxy reads the scope file once, at start.  The scope file was just
+    # replaced atomically, but the running container still holds the old inode
+    # (and its connections), so it must be restarted to enforce the new scope.
+    engagement = manager.load(resolved)
+    refreshed = refresh_egress_proxy(engagement, obj.paths, obj.get_runtime())
+    if refreshed is not None:
+        obj.audit(
+            "egress_proxy.reloaded",
+            engagement=resolved,
+            data={"name": refreshed.name, "reason": "scope changed"},
+        )
+        console.print(
+            f"Egress proxy [bold]{escape(refreshed.name)}[/bold] restarted with the new scope"
+        )
     console.print(f"Scope frozen for [bold]{resolved}[/bold]")
-

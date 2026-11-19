@@ -23,9 +23,16 @@ def normalise_host(host: str) -> str:
     if not value:
         raise ScopeError("empty host")
     try:
-        return str(ipaddress.ip_address(value))
+        address = ipaddress.ip_address(value)
     except ValueError:
         pass
+    else:
+        # ``::ffff:192.0.2.10`` and ``192.0.2.10`` are the same destination.
+        # Folding the mapped form keeps a scope rule and a resolved address
+        # comparable, and stops the mapped form from slipping past a rule.
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(address)
     if "*" in value and not value.startswith("*."):
         raise ScopeError(f"unsupported wildcard host: {host!r}")
     if value.startswith("*."):
@@ -257,7 +264,13 @@ class TargetMatcher:
         self._allowed = [rule_from_entry(item) for item in rules.allowed]
         self._excluded = [rule_from_entry(item) for item in rules.excluded]
 
-    def check(self, target: str, port: int | None = None) -> ScopeDecision:
+    def exclusion(self, target: str, port: int | None = None) -> ScopeDecision | None:
+        """Return the exclusion that covers ``target``, if one does.
+
+        Resolved addresses are checked against the exclusions so a hostname
+        cannot become a way to reach a network the scope explicitly removed.
+        """
+
         parsed = parse_target(target, port=port)
         for rule in self._excluded:
             if exclusion_matches(rule, parsed):
@@ -267,6 +280,13 @@ class TargetMatcher:
                     target=parsed.host,
                     port=parsed.port,
                 )
+        return None
+
+    def check(self, target: str, port: int | None = None) -> ScopeDecision:
+        parsed = parse_target(target, port=port)
+        exclusion = self.exclusion(target, port=port)
+        if exclusion is not None:
+            return exclusion
         if not self._allowed:
             return ScopeDecision(
                 allowed=False,

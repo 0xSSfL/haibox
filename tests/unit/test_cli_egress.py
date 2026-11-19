@@ -150,3 +150,68 @@ def test_an_engagement_without_the_proxy_has_no_proxy_variables(
     spec = cli.called("create_container")[0][0]
     assert "HTTP_PROXY" not in spec.environment
     assert not cli.called("create_egress_proxy")
+
+
+def test_a_scope_change_restarts_the_running_proxy(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    """The proxy reads the scope file once; a scope edit must reload it."""
+
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+
+    proposed = paths.scope_file("demo").read_text(encoding="utf-8")
+    narrowed = proposed.replace("10.10.20.5", "10.10.20.9")
+    assert narrowed != proposed
+    proposed_file = paths.data_dir / "proposed-scope.json"
+    proposed_file.write_text(narrowed, encoding="utf-8")
+
+    result = invoke(
+        cli_runner,
+        paths,
+        "scope",
+        "edit",
+        "--file",
+        str(proposed_file),
+        "--yes",
+    )
+    assert result.exit_code == 0, result.output
+
+    restarted = [args[0] for call, args in cli.calls if call == "restart_container"]
+    assert "haibox-egress-demo" in restarted
+    # The new scope was written before the restart, so the reloaded policy is
+    # the operator's latest one.
+    assert "10.10.20.9" in paths.scope_file("demo").read_text(encoding="utf-8")
+
+
+def test_a_scope_change_without_a_proxy_does_not_touch_the_runtime(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    assert _init(cli_runner, paths).exit_code == 0
+    proposed = paths.scope_file("demo").read_text(encoding="utf-8").replace(
+        "10.10.20.5", "10.10.20.9"
+    )
+    proposed_file = paths.data_dir / "proposed-scope.json"
+    proposed_file.write_text(proposed, encoding="utf-8")
+
+    result = invoke(cli_runner, paths, "scope", "edit", "--file", str(proposed_file), "--yes")
+    assert result.exit_code == 0, result.output
+    assert not cli.called("restart_container")
+
+
+def test_archiving_stops_the_runner_and_the_proxy(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    """Archiving revokes activity: an archived engagement must not keep scanning."""
+
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "start").exit_code == 0
+    cli.calls.clear()
+
+    result = invoke(cli_runner, paths, "engagement", "archive")
+    assert result.exit_code == 0, result.output
+
+    stopped = [args[0] for call, args in cli.calls if call == "stop_container"]
+    assert "haibox-egress-demo" in stopped
+    assert "haibox-demo" in stopped

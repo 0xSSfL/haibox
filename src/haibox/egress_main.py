@@ -15,7 +15,13 @@ import os
 import sys
 from pathlib import Path
 
-from haibox.egress import EgressPolicy, EgressProxy, resolve_bind_address
+from haibox.egress import (
+    EgressPolicy,
+    EgressProxy,
+    blocked_networks_for_container,
+    gateway_addresses,
+    resolve_bind_address,
+)
 from haibox.errors import ScopeError
 
 DEFAULT_PORT = 3129
@@ -48,7 +54,13 @@ def main(argv: list[str] | None = None) -> int:
 
     args = _parser().parse_args(argv)
     try:
-        policy = EgressPolicy.from_file(Path(args.scope_file))
+        # The Docker host is the default gateway of the egress segment.  It is
+        # blocked as a single-host network even if the scope names it, so the
+        # proxy is not a path to host services.
+        policy = EgressPolicy.from_file(
+            Path(args.scope_file),
+            blocked_networks=blocked_networks_for_container(gateway_addresses()),
+        )
     except ScopeError as exc:
         print(f"haibox-egress: {exc}", file=sys.stderr)
         return 1
