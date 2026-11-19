@@ -207,10 +207,20 @@ hardens trusted storage.
       the CLI creates and starts the proxy before the runner and removes it
       with the engagement.
       *Evidence (real Docker endpoint, `haibox` context):* an authorised
-      destination was reachable through the proxy, a destination the scope did
-      not name was refused with `403`, the loopback was refused although the
-      scope named it, and a client that ignored the proxy variables had no
-      egress at all (`tests/integration/test_egress_proxy.py`).
+      private target was reachable through the proxy, a hostname for that
+      target was refused until the scope named its address explicitly, a
+      destination the scope did not name was refused with `403`, the Docker
+      host gateway and the loopback were refused, and a client that ignored
+      the proxy variables had no egress at all. A second test tightened the
+      scope, restarted the proxy, and verified that an established tunnel was
+      dropped and the removed target refused afterwards
+      (`tests/integration/test_egress_proxy.py`).
+      *Hardened (2026-11-18):* every resolved address is validated and the
+      connection is pinned to a validated numeric address (DNS rebinding), a
+      resolved private/reserved address needs an explicit scope entry, the
+      egress-segment gateway is refused even when scoped, request heads are
+      bounded, and `haibox scope edit` restarts the proxy so a tightened
+      scope cannot stay unenforced.
       **Still open:** the end-to-end scoped engagement — the proxy and a real
       runner together — could not be exercised here, because creating a scoped
       runner applies the host nftables policy, which needs root.
@@ -247,13 +257,26 @@ hardens trusted storage.
       read-only, an existing entry is never overwritten, and a failed copy
       fails the command that triggered it. The sink copy is the same hash
       chain, so it verifies on its own.
-- [~] add workspace disk quotas (XFS project quotas or Docker storage-opt).
-      *Partially implemented:* Docker's `--storage-opt size=` caps the
-      container's writable layer and is read back and verified after creation;
-      HAIBOX refuses a runner whose workspace is already over the quota and
-      reports the usage in `container stats`. The workspace is a bind mount, so
-      the daemon cannot bound it and a filesystem project quota (XFS, on a
-      dedicated volume, needs root) is still open.
+      *Recovery (2026-11-18):* every append is checked against the sink tail, so
+      a sink that missed an entry refuses later writes instead of growing a
+      broken chain; duplicate delivery is idempotent; `haibox audit
+      sink-status` reports per-chain sync state and `haibox audit
+      sink-reconcile` appends only the missing suffix, refusing a divergent,
+      ahead, or corrupt sink. A torn trailing line is reported, never ignored.
+      Engagement destruction now goes through the same vault- and sink-aware
+      writer for both chains.
+- [ ] add workspace disk quotas (XFS project quotas or Docker storage-opt).
+      **Not implemented — release blocker.** The workspace is an independently
+      bind-mounted host directory, so Docker's `--storage-opt size=` (which
+      bounds the writable layer) does not bound it, and the runner's root
+      filesystem is read-only besides. A start-time size check is not
+      enforcement either: the runner can write after the check. A requested
+      `--workspace-quota` is refused with an explicit error, and no
+      `--storage-opt` is emitted. The acceptable implementation is a filesystem
+      project quota (XFS/ext4 on a dedicated volume) or a per-engagement
+      filesystem, both of which need root and a host provisioning step, so they
+      belong in a separately reviewed change. Until then a runner can fill the
+      host disk up to the host's free space.
 
 **Exit criteria:** the threat-model checklist passes with enforcement enabled;
 a runner cannot reach an out-of-scope address even when the tool ignores the

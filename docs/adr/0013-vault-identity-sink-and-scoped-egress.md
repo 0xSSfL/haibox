@@ -1,11 +1,13 @@
 # ADR-0013: Vault identity, off-VM sink, workspace quotas, and scoped egress
 
 - Status: Accepted; implemented in M2. The vault identity, the append-only
-  off-VM sink, the workspace quota, the egress proxy policy, and the proxy's
-  container lifecycle are in the source, and the proxy was exercised against
-  a real Docker endpoint. The end-to-end scoped engagement — the proxy and a
-  real runner together — is still open, because creating a scoped runner
-  applies the host nftables policy and needs root (see `docs/roadmap.md`).
+  off-VM sink, and the egress proxy policy and lifecycle are in the source,
+  and the proxy was exercised against a real Docker endpoint. The workspace
+  quota is **not** implemented as an enforced limit; requesting one is
+  refused and strict enforcement is a release blocker (see section 3). The
+  end-to-end scoped engagement — the proxy and a real runner together — is
+  still open, because creating a scoped runner applies the host nftables
+  policy and needs root (see `docs/roadmap.md`).
 - Date: 2026-11-17
 - Related: ADR-0002 (host-only data and vault identity), ADR-0010 (scoped
   connectivity profile), ADR-0012 (scoped network enforcement), ADR-0008
@@ -64,25 +66,48 @@ the copy fails, the command reports the failure: the operator has to know that
 the data did not leave the workstation. The local chain stays authoritative,
 and the sink copy is the same hash chain, so it verifies on its own.
 
-### 3. The workspace quota is a daemon cap plus a host-side bound
+A failed copy leaves the sink *behind* the local chain, and that is handled
+explicitly rather than silently:
+
+* every append checks the sink's current tail, so an entry whose
+  `prev_hash`/`seq` does not continue the sink chain is refused instead of
+  appending a gap; a later successful write therefore cannot grow a broken
+  chain;
+* a duplicate delivery of an entry the sink already holds is accepted without
+  writing it twice;
+* `haibox audit sink-status` reports, per chain, whether the sink copy is in
+  sync, behind, divergent, ahead, or corrupt, and exits 1 if any copy is not
+  complete;
+* `haibox audit sink-reconcile` appends only the missing local suffix. It
+  refuses to touch a sink that is divergent, ahead, or corrupt, because
+  rewriting it would destroy evidence; the operator has to decide which copy
+  is authoritative.
+
+A torn trailing line from an interrupted append is detected and reported; it
+is never ignored, and recovery never rewrites the sink.
+
+### 3. The workspace quota is not enforced in this build
 
 `--storage-opt size=` is Docker's only native per-container disk quota, and it
-caps the container's **writable layer**, not a bind mount. The workspace is a
-bind mount, so the daemon cannot bound it.
+caps the container's **writable layer**, not a bind mount. The workspace is an
+independently bind-mounted host directory, and the runner's root filesystem is
+read-only, so the storage option bounds nothing the runner can fill. On a
+daemon whose storage driver has no project-quota support it also makes the
+container impossible to create.
 
-HAIBOX therefore does both:
+A start-time size check is equally insufficient: the runner can fill the
+workspace after the check and before the next `container stats` sample.
 
-* the quota is passed to the daemon as `--storage-opt size=<quota>` and read
-  back from `docker inspect` after creation, so a dropped or changed quota
-  fails the creation like any other shape change;
-* the workspace itself is accounted on the host: a runner is refused when the
-  workspace already exceeds the quota, and `haibox container stats` reports
-  the usage next to the limit.
+This change therefore does **not** claim a workspace quota. A requested
+`--workspace-quota` is refused with an explicit error at engagement creation
+and at container-spec construction, no `--storage-opt` is emitted, and the
+missing strict enforcement is recorded as an open release blocker in
+`docs/roadmap.md`. The earlier release notes that described the storage option
+as a bound are corrected in `docs/verification-status.md`.
 
-The gap is stated plainly: between two `stats` calls a runner can fill the
-workspace beyond the quota. A filesystem-level project quota (XFS) is the
-answer for that and needs a dedicated volume and root, so it is not part of
-this change.
+The acceptable implementations — an XFS/ext4 project quota on a dedicated
+volume, or a per-engagement filesystem — need root and a host provisioning
+step, so they belong in a separately reviewed change, not in this one.
 
 ### 4. Scoped egress is a scope-enforcing proxy, not TPROXY
 
@@ -99,10 +124,28 @@ What still works is a *userspace* proxy the runner can address directly:
 * the proxy refuses every destination the scope does not authorise, with the
   exclusions winning over the allow-list and the port list applied after the
   host match, using the same `ScopeMatcher` the advisory scope uses;
+* a hostname is resolved once, **every** resolved address is validated, and
+  the proxy connects to a validated numeric address — never to the name
+  again — so a second lookup (DNS rebinding) cannot move the connection out
+  of the decision;
 * the loopback, link-local, and metadata ranges are refused whatever the
-  scope says, so the proxy cannot be used to reach the host;
+  scope says, and IPv4-mapped IPv6 addresses are folded before the check;
+* a resolved private or reserved address is reachable only when the scope
+  names that address or network explicitly, so an authorised hostname whose
+  DNS answer points at host infrastructure does not become a way into it;
+* the default gateway of the egress segment (the Docker host) is refused even
+  when a scope entry names it;
 * a tool inside the runner that ignores the proxy variables gets no egress at
   all, which is the intended failure mode.
+
+Scope changes have a defined lifecycle: the proxy reads the scope file once,
+and the scope file is mounted as a single file that a scope edit replaces
+atomically. A running proxy would therefore keep the old inode and the old
+policy, so `haibox scope edit` restarts the proxy after writing the new scope.
+The restart drops every proxied connection and reloads the new file; if the
+proxy does not come back, the command fails and the runner has no egress.
+Archiving or destroying an engagement stops the proxy and the runner, so a
+revoked engagement cannot keep scanning.
 
 The proxy speaks plain HTTP and `CONNECT`. It runs in its own container, not
 inside the runner:
@@ -131,29 +174,40 @@ engagement.
 
 * The secrets and the audit chain of a vault-provisioned workstation are
   owned by an identity the runner cannot use, and their loss is recoverable
-  from the off-VM sink.
+  from the off-VM sink. A sink that fell behind is detected and repaired by
+  appending only the missing suffix; a divergent or corrupt sink is reported
+  and left untouched.
 * A command that cannot complete its sink copy fails, so "the data left the
   workstation" is never assumed.
-* A workspace quota is a real bound on the container's writable layer and a
-  reported bound on the workspace, not an enforced filesystem quota.
+* **A workspace quota is not enforced.** The request is refused instead of
+  being silently downgraded to an advisory check, and strict enforcement is a
+  release blocker.
 * The `scoped` profile can get controlled egress without a route, a
   capability, or a privileged container on the runner, but the egress path
   depends on the runner's tools honouring the proxy variables.
+* A scope change takes effect when the proxy restarts; an existing proxied
+  connection is terminated rather than allowed to outlive its permission.
 
 ## Verification
 
 * Unit tests cover the vault status, the ownership refusals, the migration,
-  the sink append-only behaviour, the quota parsing and refusal, and the
-  egress decisions and relay.
+  the sink append-only behaviour and recovery (`sink-status`/`sink-reconcile`,
+  gap detection, duplicate delivery, divergence and corruption refusals), the
+  workspace-quota refusal, and the egress decisions, resolution rules and
+  relay.
 * The generated scoped ruleset is loaded into a real kernel in a private
   namespace (`unshare -rn nft -f`) and the read-back is checked against the
   policy that produced it: `tests/integration/test_scope_enforcement.py`.
 * Against a real Docker endpoint the proxy container, the internal
-  engagement network, and the egress segment were exercised together: an
-  authorised destination was reachable through the proxy, a destination the
-  scope did not name was refused with `403`, the loopback was refused even
-  though the scope named it, and a client that ignored the proxy variables
-  had no egress at all
+  engagement network, a target container on the egress segment, and the
+  egress segment were exercised together: an authorised private target was
+  reachable through the proxy (`200`); a hostname resolving to that private
+  address was refused until the scope named the address explicitly; the
+  Docker host gateway was refused even though the scope named it (`403`); the
+  loopback was refused; a destination the scope did not name was refused; and
+  a client that ignored the proxy variables had no egress at all. A second
+  test tightened the scope, restarted the proxy, and verified that an
+  established tunnel was dropped and the target refused afterwards
   (`tests/integration/test_egress_proxy.py`).
 * The end-to-end scoped engagement — the proxy and a real runner together —
   could not be exercised here: creating a scoped runner applies the host

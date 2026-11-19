@@ -332,12 +332,19 @@ While the runtime exists, these invariants hold:
   `HTTP_PROXY`/`HTTPS_PROXY` with an empty `NO_PROXY`, and every destination
   the scope does not authorise is refused by the proxy before a socket is
   opened; the loopback, link-local, and metadata ranges are refused whatever
-  the scope says. The proxy is not privileged and runs from `haibox/core` with
-  the platform's own matcher, so it enforces the same rules the CLI shows.
-  The limits: the egress path depends on the runner's tools honouring the
-  proxy variables (a tool that ignores them gets no egress, by design), a
-  scope entry that names the host's bridge address would authorise host
-  services reachable from the egress segment, and the end-to-end scoped
+  the scope says. A hostname is resolved once, every resolved address is
+  validated, and the proxy connects to a validated numeric address, so DNS
+  rebinding cannot move the connection out of the decision; a resolved private
+  or reserved address needs an explicit scope entry, and the Docker host
+  gateway of the egress segment is refused even when the scope names it. The
+  proxy is not privileged and runs from `haibox/core` with the platform's own
+  matcher, so it enforces the same rules the CLI shows. A scope edit restarts
+  the running proxy (the scope file is a single-file bind mount that a scope
+  edit replaces atomically, so a running container would otherwise keep the
+  old policy), which drops existing proxied connections; archiving or
+  destroying an engagement stops the proxy and the runner. The limits: the
+  egress path depends on the runner's tools honouring the proxy variables (a
+  tool that ignores them gets no egress, by design), and the end-to-end scoped
   engagement has not been exercised on a real endpoint because creating a
   scoped runner applies the host nftables policy, which needs root.
 - **Docker is root-equivalent.** The operator in the `docker` group can control
@@ -349,12 +356,14 @@ While the runtime exists, these invariants hold:
   rewrite of the local chain detectable, not impossible.
 - **No image signing or SBOM.** Build pins and labels exist; provenance does
   not.
-- **The workspace quota is a daemon cap plus a host-side bound.** Docker's
-  `--storage-opt size=` caps the container's writable layer, and HAIBOX
-  refuses to start a runner whose workspace is already over the quota and
-  reports the usage in `container stats`. Between two samples a runner can
-  still fill the workspace; a filesystem project quota (XFS) is the real
-  answer and needs a dedicated volume and root.
+- **The workspace quota is not enforced.** The workspace is an independently
+  bind-mounted host directory, so Docker's `--storage-opt size=` (which bounds
+  the writable layer) does not bound it, and a start-time size check is
+  bypassed by writing after the check. A requested `--workspace-quota` is
+  therefore refused instead of being silently downgraded to an advisory
+  check; strict enforcement (a filesystem project quota on a dedicated volume)
+  is an open release blocker. `haibox container stats` still reports workspace
+  usage for visibility.
 - **No AI broker.** It remains deferred until a restricted broker exists.
 - **VPN routing is not implemented.** Host-only profile storage and a separate
   gateway lifecycle exist, but the gateway image is not built and runner

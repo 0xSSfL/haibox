@@ -156,15 +156,24 @@ reaches on the engagement network and which reaches the world through a
 separate egress segment that no runner joins. The proxy applies the same
 matcher as the CLI, refuses the loopback, link-local, and metadata ranges
 whatever the scope says, and refuses an unauthorised destination before a
-socket is opened. This was exercised against a real Docker endpoint: an
-authorised destination was reachable, an unauthorised one was refused with
-`403`, the loopback was refused, and a client that ignored the proxy
-variables had no egress at all. The residual risk moved rather than
-disappeared: the egress path now exists, so the proxy is a component that
-enforces the scope in userspace, and a tool that ignores the proxy variables
-gets no egress (fail-closed, but not a guarantee). The end-to-end scoped
-engagement — the proxy and a real runner together — has not been run, because
-creating a scoped runner needs the host nftables policy and therefore root.
+socket is opened. A hostname is resolved once, every resolved address is
+validated, and the connection is pinned to a validated numeric address, so a
+DNS answer cannot move an authorised name into a different network after the
+decision; a resolved private or reserved address needs an explicit scope
+entry, and the Docker host gateway is refused even when the scope names it.
+This was exercised against a real Docker endpoint: an authorised private
+target was reachable, a hostname for that target was refused until its
+address was named explicitly, an unauthorised destination was refused with
+`403`, the host gateway and the loopback were refused, and a client that
+ignored the proxy variables had no egress at all. A scope edit restarts the
+proxy, which drops existing tunnelled connections and refuses the removed
+target afterwards (verified on the same endpoint). The residual risk moved
+rather than disappeared: the egress path now exists, so the proxy is a
+component that enforces the scope in userspace, and a tool that ignores the
+proxy variables gets no egress (fail-closed, but not a guarantee). The
+end-to-end scoped engagement — the proxy and a real runner together — has not
+been run, because creating a scoped runner needs the host nftables policy and
+therefore root.
 
 ### T4. DNS rebinding and name resolution
 
@@ -175,12 +184,20 @@ check, or a tool uses DNS to reach a metadata service.
 - the matcher never resolves names; IP targets only match IP/CIDR rules;
 - the isolated bridge has no host address or external gateway, so external DNS
   fails (verified 2026-11-04);
-- no host DNS configuration is mounted.
+- no host DNS configuration is mounted;
+- the egress proxy resolves an authorised hostname once, validates **every**
+  answer against the blocked ranges and the scope exclusions, requires an
+  explicit scope entry for a resolved private or reserved address, and
+  connects to a validated numeric address. The name is never resolved again,
+  so a second lookup (classic rebinding) cannot change the destination, and a
+  single blocked answer refuses the whole name. IPv4-mapped IPv6 answers are
+  folded before the check (unit tests, and a real Docker endpoint).
 
 **Residual risk:** Docker's embedded DNS at `127.0.0.11` resolves container
-names on the same network; this is intended. If a future VPN gateway provides
-DNS, it must resolve through the policy, not around it. IPv6 must be covered
-explicitly; an IPv4-only policy is insufficient.
+names on the same network; this is intended. A hostname entry authorises the
+public addresses that name resolves to; internal targets must be named as
+addresses or CIDRs as well. If a future VPN gateway provides DNS, it must
+resolve through the policy, not around it.
 
 ### T5. Host service access
 
@@ -332,15 +349,16 @@ A compromised upstream at the pinned version is still possible.
 exhausts memory.
 
 **Current mitigations:** CPU, memory, and PID limits; log rotation; tmpfs size
-limits; a workspace quota that caps the container's writable layer through the
-daemon (`--storage-opt size=`, read back and verified after creation), refuses
-a runner whose workspace is already over the quota, and is reported by
-`haibox container stats`.
+limits. Workspace usage is reported by `haibox container stats`.
 
-**Residual risk:** the workspace is a bind mount, so the daemon cannot bound
-it; between two samples a runner can fill the workspace and the host disk. A
-filesystem project quota (XFS) on a dedicated volume is the real answer and
-needs root, so it is not implemented.
+**Residual risk:** **there is no enforced workspace quota.** The workspace is
+an independently bind-mounted host directory, so the daemon's writable-layer
+`--storage-opt size=` does not bound it, and a start-time size check is
+bypassed by writing afterwards. A requested `--workspace-quota` is therefore
+refused instead of being presented as a limit; strict enforcement (a
+filesystem project quota on a dedicated volume) needs root and is an open
+release blocker. Until it ships, a runner can fill the host disk up to the
+host's own free space.
 
 The optional health probe is in-container only: Docker runs it with
 `/bin/sh -c` as the runner user, inside the same namespaces and the read-only

@@ -234,12 +234,12 @@ disabling it.
 
 | Command | Purpose |
 |---|---|
-| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`, `--workspace-quota` (for example `2g`), `--network` (`isolated`, `scoped`, or `none`), `--egress-proxy`, `--egress-port`. |
+| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`, `--network` (`isolated`, `scoped`, or `none`), `--egress-proxy`, `--egress-port`. `--workspace-quota` is **refused**: strict workspace quotas are not enforced by this build (see below). |
 | `list` | List engagements with status and profile. |
 | `show [ID] [--json]` | Show one engagement. |
 | `use ID` | Set the current engagement. |
 | `current` | Print the current engagement. |
-| `archive [ID]` | Mark archived and clear the current pointer; data stays in place. |
+| `archive [ID]` | Stop the runner and the egress proxy, mark archived, and clear the current pointer; data stays in place. |
 | `export [ID] [-o PATH] [--with-secrets]` | Write a verifiable archive and print its SHA-256. |
 | `import ARCHIVE [--as ID] [--force] [--check]` | Verify and restore; `--check` verifies only. |
 | `destroy [ID] [--force] [--yes]` | Delete the engagement and its local data. |
@@ -255,7 +255,7 @@ disabling it.
 | `rm [ID] [--force] [--yes]` | Remove the runner. |
 | `ps [--all/--running]` | List HAIBOX-managed containers with their health state. |
 | `inspect [ID]` | Print container info as JSON. |
-| `stats [ID]` | One read-only `docker stats` sample plus uptime, the workspace usage, and the workspace quota. |
+| `stats [ID]` | One read-only `docker stats` sample plus uptime and the current workspace usage. |
 | `logs [ID] [-n N]` | Show container logs. |
 
 ### 7.4 `image`
@@ -276,7 +276,7 @@ disabling it.
 | `check TARGET [--port N] [--engagement ID]` | Evaluate a target; exits non-zero if denied. |
 | `validate [ID] [--file PATH] [--allow-empty]` | Compile every entry; exits non-zero on anything the matcher would reject. |
 | `diff FILE [--engagement ID]` | Compare the frozen scope with a proposed file; exits 1 when they differ. |
-| `edit [ID] [--file PATH] [--yes] [--allow-empty]` | Open an editor (or apply a file), validate, confirm, then re-freeze with an audit entry. |
+| `edit [ID] [--file PATH] [--yes] [--allow-empty]` | Open an editor (or apply a file), validate, confirm, then re-freeze with an audit entry. If the egress proxy is running it is restarted, which drops existing proxied connections and reloads the new scope. |
 
 ### 7.6 `evidence`
 
@@ -302,6 +302,8 @@ disabling it.
 |---|---|
 | `verify [--engagement ID]` | Verify the hash chain. |
 | `tail [-n N] [--engagement ID]` | Print recent entries. |
+| `sink-status [--chain NAME]` | Compare every chain with its off-VM copy; exits 1 when a copy is behind, divergent, ahead, or corrupt. |
+| `sink-reconcile [--chain NAME]` | Append the local entries the sink is missing. Only appends; a divergent, ahead, or corrupt sink is refused. |
 
 #### The off-VM sink
 
@@ -320,6 +322,20 @@ Nothing in the sink is ever rewritten or removed, and a second copy of an
 evidence id is refused. The local chain stays authoritative; when the sink is
 configured and the copy fails, the command reports the failure instead of
 pretending the data left the workstation.
+
+A failed copy leaves the sink *behind*, and later writes do not append past
+the gap: the proxy of the chain checks the sink tail and refuses an entry that
+does not continue it. After the sink is reachable again:
+
+```bash
+uv run haibox audit sink-status      # per-chain local/sink counts and state
+uv run haibox audit sink-reconcile   # append only the missing suffix
+```
+
+`sink-reconcile` refuses a sink that is divergent (the copies disagree), ahead
+of the local chain, or corrupt (including a torn trailing line from an
+interrupted write). It never rewrites the copy, because that would destroy
+evidence; the operator has to decide which copy is authoritative.
 
 ### 7.9 `vault`
 
@@ -561,9 +577,31 @@ Two properties to keep in mind:
   intended failure mode, but it means a tool that does its own networking
   (a raw socket, a non-HTTP protocol) cannot work through the proxy. The
   proxy speaks HTTP and `CONNECT` only.
-- **The scope is the authority for what the proxy may reach.** A scope entry
-  that names the host's bridge address on the egress segment would authorise
-  host services reachable from there; keep such addresses out of the scope.
+- **The scope is the authority for what the proxy may reach, but it is not
+  enough for private space.** A hostname entry authorises the public addresses
+  that name resolves to; a private or reserved address (RFC1918, ULA,
+  loopback, link-local, metadata) must also be named explicitly as an address
+  or CIDR. The proxy resolves a name once, validates every answer, and
+  connects to a validated numeric address, so DNS rebinding cannot move the
+  connection. The Docker host (the egress-segment gateway) is refused even if
+  the scope names it.
+- **A scope change restarts the proxy.** The proxy reads the scope file once,
+  and `haibox scope edit` restarts it after writing the new scope. Existing
+  proxied connections are dropped, and if the proxy does not come back the
+  command fails and the runner has no egress. Archiving or destroying the
+  engagement stops the proxy and the runner.
+
+### Workspace quota
+
+`--workspace-quota` is **not available** in this build. The workspace is an
+independently bind-mounted host directory, so Docker's `--storage-opt size=`
+(which bounds the container's writable layer, and the root filesystem is
+read-only anyway) does not bound it, and a start-time size check is bypassed by
+writing afterwards. The flag is refused with an explicit error rather than
+accepting a limit that nothing enforces; strict enforcement needs a filesystem
+project quota on a dedicated volume and root, and is tracked as a release
+blocker in `docs/roadmap.md`. `haibox container stats` still reports current
+workspace usage.
 
 ### What the scope file is not
 
