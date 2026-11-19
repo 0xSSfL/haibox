@@ -22,7 +22,6 @@ from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
 from haibox.runtime.egress_lifecycle import stop_egress_proxy
 from haibox.runtime.egress_spec import EgressProxySpec
-from haibox.runtime.spec import ContainerSpec
 
 engagement_app = typer.Typer(help="Create and manage engagements.")
 console = Console()
@@ -255,14 +254,17 @@ def engagement_archive(
             engagement=engagement.id,
             data={"name": proxy.name, "reason": "engagement archived"},
         )
-    spec = ContainerSpec.from_engagement(engagement, obj.paths)
-    info = runtime.inspect_container_optional(spec.name)
+    # Read the name from the engagement record rather than building a full
+    # container shape: archiving must work even when the recorded shape can no
+    # longer be constructed (for example a legacy workspace-quota request).
+    name = engagement.runtime.container_name
+    info = runtime.inspect_container_optional(name)
     if info is not None and info.running:
-        runtime.stop_container(spec.name)
+        runtime.stop_container(name)
         obj.audit(
             "container.stopped",
             engagement=engagement.id,
-            data={"name": spec.name, "reason": "engagement archived"},
+            data={"name": name, "reason": "engagement archived"},
         )
     manager.archive(engagement.id)
     console.print(f"Archived engagement [bold]{escape(engagement.id)}[/bold]")

@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 from typer.testing import CliRunner
 
+from haibox.engagement import EngagementManager
 from haibox.paths import Paths
 from tests.conftest import TEST_GID, TEST_UID, invoke
 from tests.fakes import FakeRuntime
@@ -215,3 +216,19 @@ def test_archiving_stops_the_runner_and_the_proxy(
     stopped = [args[0] for call, args in cli.calls if call == "stop_container"]
     assert "haibox-egress-demo" in stopped
     assert "haibox-demo" in stopped
+
+
+def test_archiving_works_with_a_legacy_workspace_quota(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    """A recorded quota must not make an existing engagement unarchivable."""
+
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    manager = EngagementManager(paths)
+    engagement = manager.load("demo")
+    runtime = engagement.runtime.model_copy(update={"workspace_quota": "2g"})
+    manager.save(engagement.model_copy(update={"runtime": runtime}))
+
+    result = invoke(cli_runner, paths, "engagement", "archive")
+    assert result.exit_code == 0, result.output
+    assert manager.load("demo").status == "archived"
