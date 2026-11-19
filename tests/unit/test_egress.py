@@ -381,3 +381,25 @@ def test_the_authority_parser_handles_ipv6_and_refuses_userinfo() -> None:
     assert _split_authority("user@example.test") is None
     assert _split_authority("2001:db8::1") is None
     assert _split_authority("example.test:notaport") is None
+
+
+def test_the_proxy_refuses_an_unbracketed_ipv6_connect_target() -> None:
+    asyncio.run(_proxy_refuses_a_bare_ipv6_target())
+
+
+async def _proxy_refuses_a_bare_ipv6_target() -> None:
+    # ``rpartition(":")`` would read this as host "::" and port 1, i.e. a
+    # different destination from the one the client wrote.
+    proxy = EgressProxy(_policy(["::1"], [1]), host="127.0.0.1", port=0)
+    await proxy.start()
+    assert proxy._server is not None
+    port = proxy._server.sockets[0].getsockname()[1]
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"CONNECT ::1 HTTP/1.1\r\nHost: ::1\r\n\r\n")
+        await writer.drain()
+        response = await asyncio.wait_for(reader.readline(), timeout=5)
+        assert response.startswith(b"HTTP/1.1 400")
+        writer.close()
+    finally:
+        await proxy.stop()

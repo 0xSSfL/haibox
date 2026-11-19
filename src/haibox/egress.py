@@ -547,6 +547,9 @@ class EgressProxy:
         host, _, port_text = target.rpartition(":")
         if not host or not port_text.isdigit():
             raise _BadRequestError("malformed CONNECT target")
+        if ":" in host and not host.startswith("["):
+            # An unbracketed IPv6 literal would be silently truncated here.
+            raise _BadRequestError("malformed CONNECT target")
         host = host.strip("[]")
         port = int(port_text)
         decision = self.policy.resolve(host, port)
@@ -574,9 +577,11 @@ class EgressProxy:
 
         last_error: BaseException | None = None
         for address in decision.addresses:
+            family = socket.AF_INET6 if ":" in address else socket.AF_INET
             try:
                 return await asyncio.wait_for(
-                    asyncio.open_connection(address, port), timeout=self.connect_timeout
+                    asyncio.open_connection(address, port, family=family),
+                    timeout=self.connect_timeout,
                 )
             except (OSError, TimeoutError) as exc:
                 last_error = exc
