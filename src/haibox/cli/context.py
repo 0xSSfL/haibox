@@ -46,11 +46,13 @@ class AppContext:
         engagement: str | None = None,
         data: dict[str, Any] | None = None,
     ) -> None:
-        self.audit_log(engagement).append(event, engagement=engagement, data=data)
         if engagement:
             self.audit_log(engagement, chain=engagement).append(
                 event, engagement=engagement, data=data
             )
+            self.audit_log().append(event, engagement=engagement, data=data)
+        else:
+            self.audit_log().append(event, engagement=engagement, data=data)
 
     def engagements(self) -> EngagementManager:
         """The engagement manager, wired to the vault and the sink."""
