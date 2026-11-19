@@ -145,9 +145,12 @@ policy, so `haibox scope edit` restarts the proxy after writing the new scope.
 The restart drops every proxied connection and reloads the new file; if the
 proxy does not come back, the command fails and the runner has no egress.
 The engagement's nftables allowlist is compiled from the scope when the runner
-is created, so a scope edit rewrites and re-verifies it as well; if that
-policy cannot be rewritten, the runner is stopped rather than left running
-under the older, wider table. A proxy that an operator stopped stays stopped:
+is created, so a scope edit rewrites and re-verifies it as well whenever the
+runner container exists; if that policy cannot be rewritten (including when a
+scope entry cannot be expressed in nft), the runner is stopped rather than
+left running under the older, wider table. `container start` and `container
+restart` re-apply and verify the table too, because nftables state does not
+survive a host reboot and a runner must not start without its policy. A proxy that an operator stopped stays stopped:
 a scope edit does not re-enable an egress path by itself. Archiving or
 destroying an engagement stops the proxy and the runner, so a revoked
 engagement cannot keep scanning.

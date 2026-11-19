@@ -589,8 +589,10 @@ Two properties to keep in mind:
   and `haibox scope edit` restarts it after writing the new scope. Existing
   proxied connections are dropped, and if the proxy does not come back the
   command fails and the runner has no egress. The engagement's nftables
-  allowlist is rewritten to the new scope at the same time; if it cannot be,
-  the runner is stopped instead of running under the older, wider table. A
+  allowlist is rewritten to the new scope at the same time whenever the runner
+  exists; if it cannot be, the runner is stopped instead of running under the
+  older, wider table. `container start`/`restart` re-apply and verify the
+  table, so a runner never starts without its policy after a host reboot. A
   stopped proxy stays stopped. Archiving or destroying the engagement stops
   the proxy and the runner.
 
