@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 from typer.testing import CliRunner
 
+from haibox.audit import AuditLog
 from haibox.engagement import EngagementManager
 from haibox.paths import Paths
 from tests.conftest import TEST_GID, TEST_UID, invoke
@@ -260,3 +261,68 @@ def test_a_stopped_proxy_is_not_started_by_a_scope_change(
     result = invoke(cli_runner, paths, "scope", "edit", "--file", str(proposed_file), "--yes")
     assert result.exit_code == 0, result.output
     assert not cli.called("restart_container")
+
+
+def test_a_failed_policy_reload_stops_the_runner_and_is_recorded(
+    cli_runner: CliRunner,
+    paths: Paths,
+    cli: FakeRuntime,
+    scoped_profile: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stale, wider table must not keep running behind a tighter scope."""
+
+    from haibox.errors import ContainerError
+
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "start").exit_code == 0
+    cli.calls.clear()
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise ContainerError("nft is unavailable")
+
+    monkeypatch.setattr(cli, "apply_policy", fail)
+    proposed = paths.scope_file("demo").read_text(encoding="utf-8").replace(
+        "10.10.20.5", "10.10.20.9"
+    )
+    proposed_file = paths.data_dir / "proposed-scope.json"
+    proposed_file.write_text(proposed, encoding="utf-8")
+
+    result = invoke(cli_runner, paths, "scope", "edit", "--file", str(proposed_file), "--yes")
+    assert result.exit_code != 0
+    assert "haibox-demo" in [args[0] for args in cli.called("stop_container")]
+    events = [
+        entry["event"]
+        for entry in AuditLog(paths.platform_audit_file()).read()
+        if entry.get("engagement") == "demo"
+    ]
+    assert "scope.policy_reload_failed" in events
+    assert "egress_proxy.reloaded" not in events
+
+
+def test_starting_a_scoped_runner_reloads_the_network_policy(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    """A host reboot drops the table; starting the runner must restore it."""
+
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+    cli.calls.clear()
+
+    result = invoke(cli_runner, paths, "container", "start")
+    assert result.exit_code == 0, result.output
+    applied = cli.called("apply_policy")
+    assert applied and "10.10.20.5" in applied[-1][0].allowed
+    assert cli.called("verify_policy")
+
+
+def test_starting_an_isolated_runner_does_not_touch_the_policy(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    assert _init(cli_runner, paths).exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+    cli.calls.clear()
+
+    assert invoke(cli_runner, paths, "container", "start").exit_code == 0
+    assert not cli.called("apply_policy")

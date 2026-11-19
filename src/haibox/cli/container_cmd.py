@@ -19,6 +19,7 @@ from haibox.models import Engagement
 from haibox.runtime.base import ContainerRuntime
 from haibox.runtime.egress_spec import EgressProxySpec
 from haibox.runtime.spec import ContainerSpec, ensure_workspace_ownership, workspace_usage
+from haibox.scope import load_scope
 
 container_app = typer.Typer(help="Manage engagement containers.")
 console = Console()
@@ -30,6 +31,34 @@ def _engagement(obj: AppContext, engagement_id: str | None) -> Engagement:
 
 def _spec(obj: AppContext, engagement: Engagement) -> ContainerSpec:
     return ContainerSpec.from_engagement(engagement, obj.paths)
+
+
+def _ensure_scoped_policy(
+    obj: AppContext,
+    engagement: Engagement,
+    spec: ContainerSpec,
+    runtime: ContainerRuntime,
+) -> None:
+    """Load and verify the engagement allowlist before the runner starts.
+
+    nftables state does not survive a host reboot, and a runner can be started
+    long after its table was written.  Re-applying the current scope keeps the
+    network layer from being missing or stale while the runner runs; the
+    ruleset is add+flush, so a repeat is the same table with the same rules.
+    """
+
+    if engagement.runtime.network_mode != "scoped":
+        return
+    net_info = runtime.network_inspect(spec.network)
+    bridge = net_info.bridge_interface
+    if bridge is None:
+        raise ContainerError(
+            f"network {spec.network!r} does not expose a bridge; refusing to start "
+            "the runner without a network policy"
+        )
+    scope = load_scope(spec.scope_file)
+    runtime.apply_policy(scope, bridge, engagement.id)
+    runtime.verify_policy(scope, bridge, engagement.id)
 
 
 def _egress_spec(obj: AppContext, engagement: Engagement) -> EgressProxySpec | None:
@@ -139,6 +168,7 @@ def container_start(
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     _ensure_egress_proxy(obj, engagement, runtime)
+    _ensure_scoped_policy(obj, engagement, spec, runtime)
     runtime.start_container(spec.name)
     obj.audit("container.started", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Started [bold]{spec.name}[/bold]")
@@ -171,6 +201,7 @@ def container_restart(
     engagement = _engagement(obj, engagement_id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
+    _ensure_scoped_policy(obj, engagement, spec, runtime)
     runtime.restart_container(spec.name)
     obj.audit("container.restarted", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Restarted [bold]{spec.name}[/bold]")

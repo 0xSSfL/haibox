@@ -86,9 +86,17 @@ def _refresh_scoped_policy(obj: AppContext, engagement: Engagement, scope: Scope
     try:
         runtime.apply_policy(scope, bridge, engagement.id)
         runtime.verify_policy(scope, bridge, engagement.id)
-    except Exception:
+    except Exception as exc:
+        stopped = False
         with contextlib.suppress(Exception):
             runtime.stop_container(name)
+            stopped = True
+        with contextlib.suppress(Exception):
+            obj.audit(
+                "scope.policy_reload_failed",
+                engagement=engagement.id,
+                data={"bridge": bridge, "runner_stopped": stopped, "error": str(exc)},
+            )
         raise
     return bridge
 
