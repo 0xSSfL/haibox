@@ -349,3 +349,33 @@ def test_run_starts_a_scoped_runner_with_its_policy(
     assert result.exit_code == 0, result.output
     assert cli.called("apply_policy")
     assert cli.called("verify_policy")
+
+
+def test_a_scoped_runner_refuses_a_network_that_is_not_internal(
+    cli_runner: CliRunner,
+    paths: Paths,
+    cli: FakeRuntime,
+    scoped_profile: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bridge with a route off it must not carry a scoped runner."""
+
+    from haibox.runtime.base import NetworkInfo
+
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+    cli.calls.clear()
+
+    def inspect(name: str) -> NetworkInfo:
+        return NetworkInfo(
+            id="0123456789abcdef",
+            name=name,
+            driver="bridge",
+            internal=False,
+            labels={"haibox.managed": "true"},
+        )
+
+    monkeypatch.setattr(cli, "network_inspect", inspect)
+    result = invoke(cli_runner, paths, "container", "start")
+    assert result.exit_code != 0
+    assert "internal" in str(result.exception)
