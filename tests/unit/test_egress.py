@@ -403,3 +403,23 @@ async def _proxy_refuses_a_bare_ipv6_target() -> None:
         writer.close()
     finally:
         await proxy.stop()
+
+
+def test_the_proxy_answers_a_malformed_host_with_a_bad_request() -> None:
+    asyncio.run(_proxy_refuses_a_malformed_host())
+
+
+async def _proxy_refuses_a_malformed_host() -> None:
+    proxy = EgressProxy(_policy(["192.0.2.10"], [443]), host="127.0.0.1", port=0)
+    await proxy.start()
+    assert proxy._server is not None
+    port = proxy._server.sockets[0].getsockname()[1]
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"CONNECT a*b.example:443 HTTP/1.1\r\nHost: a*b.example:443\r\n\r\n")
+        await writer.drain()
+        response = await asyncio.wait_for(reader.readline(), timeout=5)
+        assert response.startswith(b"HTTP/1.1 400")
+        writer.close()
+    finally:
+        await proxy.stop()

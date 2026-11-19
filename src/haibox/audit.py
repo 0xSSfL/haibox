@@ -228,10 +228,18 @@ def audit_platform(
     event: str,
     *,
     data: dict[str, Any] | None = None,
+    sink: Sink | None = None,
 ) -> dict[str, Any]:
     """Append to the platform-wide audit log."""
 
-    return AuditLog(paths.platform_audit_file()).append(event, data=data)
+    from haibox.vault import Vault  # local import: avoids a module cycle
+
+    return AuditLog(
+        paths.platform_audit_file(),
+        vault=Vault(paths),
+        sink=sink,
+        chain="platform",
+    ).append(event, data=data)
 
 
 def sink_chain_state(local: AuditLog, sink: Sink) -> SinkChainState:

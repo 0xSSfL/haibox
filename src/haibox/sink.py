@@ -227,6 +227,14 @@ class Sink:
             raise SinkError(f"the sink audit file {target} has an invalid trailing entry")
         return entry
 
+    def _holds(self, chain: str, digest: str) -> bool:
+        """Whether the sink copy already contains this exact entry hash."""
+
+        try:
+            return any(str(entry.get("hash")) == digest for entry in self.read_audit(chain))
+        except SinkError:
+            return False
+
     def verify_audit(self, chain: str) -> AuditVerification:
         """Verify the sink copy as its own hash chain."""
 
@@ -268,6 +276,10 @@ class Sink:
             if expect_prev_hash is not None:
                 actual_prev = _GENESIS_HASH if tail is None else str(tail.get("hash"))
                 if actual_prev != expect_prev_hash:
+                    if self._holds(chain, str(entry.get("hash"))):
+                        # Duplicate delivery of an earlier entry: a concurrent
+                        # writer already appended it and the chain moved on.
+                        return target
                     raise SinkError(
                         f"the off-VM chain {chain!r} does not continue into the local "
                         "entry; it is behind or divergent. Run "
@@ -276,6 +288,8 @@ class Sink:
             if expect_seq is not None:
                 actual_seq = 0 if tail is None else int(tail.get("seq", 0))
                 if actual_seq + 1 != expect_seq:
+                    if self._holds(chain, str(entry.get("hash"))):
+                        return target
                     raise SinkError(
                         f"the off-VM chain {chain!r} is at entry {actual_seq}, not "
                         f"{expect_seq - 1}; run 'haibox audit sink-reconcile'"

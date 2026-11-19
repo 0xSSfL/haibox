@@ -55,7 +55,10 @@ def refresh_egress_proxy(
     spec = egress_proxy_spec(engagement, paths)
     if spec is None:
         return None
-    if runtime.inspect_container_optional(spec.name) is None:
+    info = runtime.inspect_container_optional(spec.name)
+    if info is None or not info.running:
+        # A proxy that is not running has no stale policy to reload; a scope
+        # edit must not silently start an egress path an operator stopped.
         return None
     runtime.restart_container(spec.name)
     info = runtime.inspect_container(spec.name)

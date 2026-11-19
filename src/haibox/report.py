@@ -98,7 +98,13 @@ def _evidence_section(paths: Paths, engagement_id: str) -> tuple[list[str], int]
 
 
 def _audit_section(paths: Paths, engagement_id: str) -> list[str]:
-    log = AuditLog(paths.engagement_audit_file(engagement_id))
+    from haibox.vault import Vault  # local import: avoids a module cycle
+
+    log = AuditLog(
+        paths.engagement_audit_file(engagement_id),
+        vault=Vault(paths),
+        chain=engagement_id,
+    )
     entries = log.read()
     if not entries:
         return ["## Audit", "", "_No audit entries._", ""]

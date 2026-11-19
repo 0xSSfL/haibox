@@ -510,6 +510,11 @@ class EgressProxy:
             await self._handle_absolute(method, target, headers, reader, writer)
         except _BadRequestError as exc:
             await self._refuse(writer, _CONNECT_BAD_REQUEST, str(exc))
+        except ScopeError as exc:
+            # The matcher refuses a target it cannot parse; that is a bad
+            # request, not a proxy crash, and the client has to see it.
+            with contextlib.suppress(ConnectionError, OSError):
+                await self._refuse(writer, _CONNECT_BAD_REQUEST, str(exc))
         except (TimeoutError, ConnectionError, OSError):
             pass
         except (UnicodeDecodeError, ValueError):

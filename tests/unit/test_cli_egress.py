@@ -184,6 +184,14 @@ def test_a_scope_change_restarts_the_running_proxy(
     # the operator's latest one.
     assert "10.10.20.9" in paths.scope_file("demo").read_text(encoding="utf-8")
 
+    # The nftables allowlist is compiled once, at runner creation.  A scope
+    # edit has to rewrite it too, or the network layer stays wider than the
+    # matcher for the life of the bridge.
+    applied = cli.called("apply_policy")
+    assert applied, "the scope change did not rewrite the network policy"
+    assert "10.10.20.9" in applied[-1][0].allowed
+    assert cli.called("verify_policy")
+
 
 def test_a_scope_change_without_a_proxy_does_not_touch_the_runtime(
     cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
@@ -232,3 +240,23 @@ def test_archiving_works_with_a_legacy_workspace_quota(
     result = invoke(cli_runner, paths, "engagement", "archive")
     assert result.exit_code == 0, result.output
     assert manager.load("demo").status == "archived"
+
+
+def test_a_stopped_proxy_is_not_started_by_a_scope_change(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    """A scope edit must not silently re-enable an egress path."""
+
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+    cli.stop_container("haibox-egress-demo")
+    cli.calls.clear()
+
+    proposed = paths.scope_file("demo").read_text(encoding="utf-8").replace(
+        "10.10.20.5", "10.10.20.9"
+    )
+    proposed_file = paths.data_dir / "proposed-scope.json"
+    proposed_file.write_text(proposed, encoding="utf-8")
+    result = invoke(cli_runner, paths, "scope", "edit", "--file", str(proposed_file), "--yes")
+    assert result.exit_code == 0, result.output
+    assert not cli.called("restart_container")
