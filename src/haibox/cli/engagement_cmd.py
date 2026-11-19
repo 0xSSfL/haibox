@@ -20,7 +20,9 @@ from haibox.engagement import EngagementManager
 from haibox.errors import EngagementError, ValidationError
 from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
+from haibox.runtime.egress_lifecycle import stop_egress_proxy
 from haibox.runtime.egress_spec import EgressProxySpec
+from haibox.runtime.spec import ContainerSpec
 
 engagement_app = typer.Typer(help="Create and manage engagements.")
 console = Console()
@@ -235,12 +237,35 @@ def engagement_archive(
     ctx: typer.Context,
     engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
 ) -> None:
-    """Archive an engagement without deleting its data."""
+    """Archive an engagement without deleting its data.
+
+    Archiving is a revocation: the runner and the egress proxy are stopped so
+    an archived engagement cannot keep scanning, and the scope change cannot
+    keep a proxied connection open.
+    """
 
     obj = get_context(ctx)
-    engagement = EngagementManager(obj.paths).resolve(engagement_id)
-    obj.engagements().archive(engagement.id)
-    console.print(f"Archived engagement [bold]{engagement.id}[/bold]")
+    manager = obj.engagements()
+    engagement = manager.resolve(engagement_id)
+    runtime = obj.get_runtime()
+    proxy = stop_egress_proxy(engagement, obj.paths, runtime)
+    if proxy is not None:
+        obj.audit(
+            "egress_proxy.stopped",
+            engagement=engagement.id,
+            data={"name": proxy.name, "reason": "engagement archived"},
+        )
+    spec = ContainerSpec.from_engagement(engagement, obj.paths)
+    info = runtime.inspect_container_optional(spec.name)
+    if info is not None and info.running:
+        runtime.stop_container(spec.name)
+        obj.audit(
+            "container.stopped",
+            engagement=engagement.id,
+            data={"name": spec.name, "reason": "engagement archived"},
+        )
+    manager.archive(engagement.id)
+    console.print(f"Archived engagement [bold]{escape(engagement.id)}[/bold]")
 
 
 @engagement_app.command("destroy")
@@ -385,12 +410,8 @@ def engagement_import(
     as_id: str | None = typer.Option(
         None, "--as", help="Restore under this engagement id instead of the archived one."
     ),
-    force: bool = typer.Option(
-        False, "--force", help="Replace an engagement that already exists."
-    ),
-    check: bool = typer.Option(
-        False, "--check", help="Verify the archive without restoring it."
-    ),
+    force: bool = typer.Option(False, "--force", help="Replace an engagement that already exists."),
+    check: bool = typer.Option(False, "--check", help="Verify the archive without restoring it."),
 ) -> None:
     """Verify an archive and restore it, without touching the container runtime."""
 
@@ -418,7 +439,7 @@ def engagement_import(
             console.print("[haibox.warn]contains plaintext secrets[/haibox.warn]")
         return
 
-    report = import_engagement(obj.paths, archive, as_id=as_id, force=force)
+    report = import_engagement(obj.paths, archive, as_id=as_id, force=force, sink=obj.sink)
     console.print(f"Restored engagement [bold]{escape(report.engagement_id)}[/bold]")
     console.print(f"  files: {report.files}")
     console.print(

@@ -95,9 +95,7 @@ class EngagementManager:
         self.paths.ensure()
         profile = load_profile(profile_name or "web-security", self.paths)
         if profile.status == "planned":
-            raise EngagementError(
-                f"profile {profile.name!r} is planned but not implemented yet"
-            )
+            raise EngagementError(f"profile {profile.name!r} is planned but not implemented yet")
         root = self.paths.engagement_dir(engagement_id)
         if root.exists():
             raise EngagementError(f"engagement already exists: {engagement_id}")
@@ -107,13 +105,21 @@ class EngagementManager:
             memory=profile.resources.memory if memory is None else memory,
             pids_limit=profile.resources.pids_limit if pids_limit is None else pids_limit,
             workspace_quota=(
-                profile.resources.workspace_quota
-                if workspace_quota is None
-                else workspace_quota
+                profile.resources.workspace_quota if workspace_quota is None else workspace_quota
             ),
         )
         runtime_uid = os.getuid() if uid is None else uid
         runtime_gid = os.getgid() if gid is None else gid
+        if resources.workspace_quota:
+            # Refuse the request up front instead of recording a limit that
+            # nothing enforces.  See docs/roadmap.md (M2 open item).
+            raise EngagementError(
+                "a strict workspace quota is not enforced by this build: the workspace "
+                "is a bind mount, so neither the Docker writable-layer quota nor a "
+                "start-time size check bounds it during execution.  Remove "
+                "--workspace-quota; strict enforcement is tracked as a release blocker "
+                "in docs/roadmap.md"
+            )
         # The profile decides the network shape unless the operator overrides
         # it explicitly.  The snapshot records the choice, so a later config
         # change never widens an existing engagement.
@@ -124,8 +130,7 @@ class EngagementManager:
         environment = dict(profile.environment)
         if egress_proxy and mode != "scoped":
             raise EngagementError(
-                "the egress proxy needs the 'scoped' network; the engagement "
-                f"uses {mode!r}"
+                f"the egress proxy needs the 'scoped' network; the engagement uses {mode!r}"
             )
         environment.update(
             {
@@ -236,9 +241,7 @@ class EngagementManager:
         )
         _atomic_write(
             self.paths.engagement_file(engagement.id),
-            yaml.safe_dump(
-                engagement.model_dump(mode="json"), sort_keys=False, allow_unicode=True
-            ),
+            yaml.safe_dump(engagement.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
             0o600,
         )
 
@@ -327,9 +330,7 @@ class EngagementManager:
             engagement.updated_at = utc_now()
         _atomic_write(
             self.paths.engagement_file(engagement.id),
-            yaml.safe_dump(
-                engagement.model_dump(mode="json"), sort_keys=False, allow_unicode=True
-            ),
+            yaml.safe_dump(engagement.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
             0o600,
         )
 
@@ -362,10 +363,14 @@ class EngagementManager:
                 "engagement is active; archive it first or pass --force to destroy it"
             )
         root = self.paths.engagement_dir(engagement_id)
-        AuditLog(self.paths.platform_audit_file()).append(
+        # The destruction record goes through the same vault- and sink-aware
+        # writer every other lifecycle event uses.  It is written *before* the
+        # directory is removed: a failed sink copy raises, so an engagement is
+        # never deleted without the authoritative chains recording it.
+        self._audit(
+            engagement_id,
             "engagement.destroyed",
-            engagement=engagement_id,
-            data={"name": engagement.name, "forced": force},
+            {"name": engagement.name, "forced": force},
         )
         shutil.rmtree(root)
         self.clear_current(engagement_id)

@@ -10,7 +10,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from haibox.audit import AuditLog
+from haibox.audit import AuditLog, reconcile_sink, sink_chain_state
 from haibox.cli.context import AppContext, get_context
 from haibox.engagement import EngagementManager
 from haibox.evidence import DEFAULT_SEARCH_BYTES, EvidenceStore
@@ -34,9 +34,7 @@ def evidence_add(
     ),
     note: str = typer.Option("", "--note", help="Evidence note."),
     tag: list[str] | None = typer.Option(None, "--tag", help="Evidence tag."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """Copy a file into the host-side evidence store."""
 
@@ -81,9 +79,7 @@ def _print_evidence(entries, resolved: str) -> None:
 def evidence_list(
     ctx: typer.Context,
     tag: list[str] | None = typer.Option(None, "--tag", help="Only entries with this tag."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """List evidence entries, optionally filtered by tag."""
 
@@ -106,9 +102,7 @@ def evidence_search(
         "--max-bytes",
         help="Per-file byte cap when --contents is used.",
     ),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """Search evidence metadata, optionally against file contents."""
 
@@ -132,9 +126,7 @@ def evidence_search(
 @evidence_app.command("verify")
 def evidence_verify(
     ctx: typer.Context,
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """Verify evidence files against the manifest."""
 
@@ -158,9 +150,7 @@ def evidence_verify(
 def evidence_remove(
     ctx: typer.Context,
     evidence_id: str = typer.Argument(..., help="Evidence identifier."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
 ) -> None:
     """Remove an evidence file and its manifest entry."""
@@ -182,9 +172,7 @@ def evidence_remove(
 def secret_set(
     ctx: typer.Context,
     name: str = typer.Argument(..., help="Secret name."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """Store a secret without printing it."""
 
@@ -199,9 +187,7 @@ def secret_set(
 @secret_app.command("list")
 def secret_list(
     ctx: typer.Context,
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """List secret names and timestamps; values are never printed."""
 
@@ -224,9 +210,7 @@ def secret_list(
 def secret_remove(
     ctx: typer.Context,
     name: str = typer.Argument(..., help="Secret name."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
 ) -> None:
     """Remove a secret."""
@@ -286,6 +270,121 @@ def audit_tail(
     obj = get_context(ctx)
     for entry in _audit_log(obj, engagement_id).read(limit=lines):
         typer.echo(json.dumps(entry, sort_keys=True))
+
+
+def _chains(obj: AppContext, requested: list[str] | None) -> list[str]:
+    if requested:
+        return list(requested)
+    chains = ["platform"]
+    for engagement in EngagementManager(obj.paths).list():
+        chains.append(engagement.id)
+    return chains
+
+
+def _local_chain(obj: AppContext, chain: str) -> AuditLog:
+    if chain == "platform":
+        return obj.audit_log(None, chain="platform")
+    return obj.audit_log(chain, chain=chain)
+
+
+@audit_app.command("sink-status")
+def audit_sink_status(
+    ctx: typer.Context,
+    chain: list[str] | None = typer.Option(
+        None, "--chain", help="Check this chain only (repeatable)."
+    ),
+) -> None:
+    """Report whether the off-VM copy of each audit chain is complete.
+
+    A configured sink that is behind, divergent, or broken is reported and
+    exits 1: the operator needs to know that the off-VM evidence is not a
+    complete copy.
+    """
+
+    obj = get_context(ctx)
+    if obj.sink is None or not obj.sink.configured:
+        console.print("No off-VM sink is configured.")
+        raise typer.Exit(code=1)
+    states = [sink_chain_state(_local_chain(obj, name), obj.sink) for name in _chains(obj, chain)]
+    known = {state.chain for state in states}
+    sink_dir = obj.sink.root / "audit" if obj.sink.root is not None else None
+    orphans: list[str] = []
+    if sink_dir is not None and sink_dir.is_dir():
+        for path in sorted(sink_dir.glob("*.jsonl")):
+            if path.stem not in known:
+                orphans.append(path.stem)
+    if obj.json_output:
+        console.print_json(
+            json.dumps(
+                {
+                    "chains": [state.describe() for state in states],
+                    "sink_only_chains": orphans,
+                },
+                sort_keys=True,
+            )
+        )
+    else:
+        table = Table(title="Off-VM audit sink")
+        table.add_column("Chain")
+        table.add_column("Local")
+        table.add_column("Sink")
+        table.add_column("State")
+        table.add_column("Detail", overflow="fold")
+        for state in states:
+            badge = (
+                "[haibox.ok]in sync[/haibox.ok]"
+                if state.in_sync
+                else f"[red]{escape(state.state)}[/red]"
+            )
+            table.add_row(
+                escape(state.chain),
+                str(state.local_entries),
+                str(state.sink_entries),
+                badge,
+                escape(state.detail),
+            )
+        for name in orphans:
+            table.add_row(escape(name), "0", "-", "[red]sink-only[/red]", "no local chain")
+        console.print(table, crop=False)
+    if orphans or any(not state.in_sync for state in states):
+        raise typer.Exit(code=1)
+
+
+@audit_app.command("sink-reconcile")
+def audit_sink_reconcile(
+    ctx: typer.Context,
+    chain: list[str] | None = typer.Option(
+        None, "--chain", help="Reconcile this chain only (repeatable)."
+    ),
+) -> None:
+    """Append the local entries a behind sink is missing.
+
+    Recovery only appends.  A corrupt, divergent, or ahead sink is refused and
+    left untouched, because rewriting it would destroy evidence.
+    """
+
+    obj = get_context(ctx)
+    if obj.sink is None or not obj.sink.configured:
+        console.print("No off-VM sink is configured.")
+        raise typer.Exit(code=1)
+    appended: dict[str, int] = {}
+    for name in _chains(obj, chain):
+        count = reconcile_sink(_local_chain(obj, name), obj.sink)
+        appended[name] = count
+    obj.audit(
+        "audit.sink_reconciled",
+        data={"appended": dict(appended.items())},
+    )
+    if obj.json_output:
+        console.print_json(json.dumps({"appended": appended}, sort_keys=True))
+        return
+    total = sum(appended.values())
+    if not total:
+        console.print("The off-VM sink is already complete.")
+        return
+    for name, count in appended.items():
+        if count:
+            console.print(f"Appended {count} missing entr{'y' if count == 1 else 'ies'} to {name}")
 
 
 __all__ = ["audit_app", "evidence_app", "secret_app"]
