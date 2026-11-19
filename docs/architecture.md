@@ -341,7 +341,9 @@ While the runtime exists, these invariants hold:
   matcher, so it enforces the same rules the CLI shows. A scope edit restarts
   the running proxy (the scope file is a single-file bind mount that a scope
   edit replaces atomically, so a running container would otherwise keep the
-  old policy), which drops existing proxied connections; archiving or
+  old policy), which drops existing proxied connections, and rewrites the
+  engagement's nftables allowlist (a policy that cannot be rewritten stops the
+  runner); archiving or
   destroying an engagement stops the proxy and the runner. The limits: the
   egress path depends on the runner's tools honouring the proxy variables (a
   tool that ignores them gets no egress, by design), and the end-to-end scoped

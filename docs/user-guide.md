@@ -588,8 +588,11 @@ Two properties to keep in mind:
 - **A scope change restarts the proxy.** The proxy reads the scope file once,
   and `haibox scope edit` restarts it after writing the new scope. Existing
   proxied connections are dropped, and if the proxy does not come back the
-  command fails and the runner has no egress. Archiving or destroying the
-  engagement stops the proxy and the runner.
+  command fails and the runner has no egress. The engagement's nftables
+  allowlist is rewritten to the new scope at the same time; if it cannot be,
+  the runner is stopped instead of running under the older, wider table. A
+  stopped proxy stays stopped. Archiving or destroying the engagement stops
+  the proxy and the runner.
 
 ### Workspace quota
 

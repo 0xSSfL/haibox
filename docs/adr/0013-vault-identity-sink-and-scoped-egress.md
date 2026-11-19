@@ -144,8 +144,13 @@ atomically. A running proxy would therefore keep the old inode and the old
 policy, so `haibox scope edit` restarts the proxy after writing the new scope.
 The restart drops every proxied connection and reloads the new file; if the
 proxy does not come back, the command fails and the runner has no egress.
-Archiving or destroying an engagement stops the proxy and the runner, so a
-revoked engagement cannot keep scanning.
+The engagement's nftables allowlist is compiled from the scope when the runner
+is created, so a scope edit rewrites and re-verifies it as well; if that
+policy cannot be rewritten, the runner is stopped rather than left running
+under the older, wider table. A proxy that an operator stopped stays stopped:
+a scope edit does not re-enable an egress path by itself. Archiving or
+destroying an engagement stops the proxy and the runner, so a revoked
+engagement cannot keep scanning.
 
 The proxy speaks plain HTTP and `CONNECT`. It runs in its own container, not
 inside the runner:
