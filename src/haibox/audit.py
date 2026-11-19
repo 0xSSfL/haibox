@@ -163,6 +163,10 @@ class AuditLog:
     def read(self, limit: int | None = None) -> list[dict[str, Any]]:
         if limit is not None and limit < 0:
             raise AuditError("audit read limit must not be negative")
+        if self.vault is not None and self.path.parent.is_dir():
+            # Reading vault state is an access, so the same ownership and mode
+            # check that guards writes guards reads.
+            self.vault.require_access(self.path)
         if self.path.parent.is_symlink():
             raise AuditError(f"audit directory must not be a symbolic link: {self.path.parent}")
         if self.path.is_symlink():
