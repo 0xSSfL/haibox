@@ -149,8 +149,10 @@ is created, so a scope edit rewrites and re-verifies it as well whenever the
 runner container exists; if that policy cannot be rewritten (including when a
 scope entry cannot be expressed in nft), the runner is stopped rather than
 left running under the older, wider table. `container start` and `container
-restart` re-apply and verify the table too, because nftables state does not
-survive a host reboot and a runner must not start without its policy. A proxy that an operator stopped stays stopped:
+restart` re-apply and verify the table too, and so does every command that
+starts a runner implicitly (`haibox run`, `haibox shell`), because nftables
+state does not survive a host reboot and a runner must not start without its
+policy. A proxy that an operator stopped stays stopped:
 a scope edit does not re-enable an egress path by itself. Archiving or
 destroying an engagement stops the proxy and the runner, so a revoked
 engagement cannot keep scanning.

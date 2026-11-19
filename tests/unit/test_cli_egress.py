@@ -316,6 +316,11 @@ def test_starting_a_scoped_runner_reloads_the_network_policy(
     assert applied and "10.10.20.5" in applied[-1][0].allowed
     assert cli.called("verify_policy")
 
+    cli.calls.clear()
+    assert invoke(cli_runner, paths, "container", "restart").exit_code == 0
+    assert cli.called("apply_policy")
+    assert cli.called("verify_policy")
+
 
 def test_starting_an_isolated_runner_does_not_touch_the_policy(
     cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
@@ -326,3 +331,21 @@ def test_starting_an_isolated_runner_does_not_touch_the_policy(
 
     assert invoke(cli_runner, paths, "container", "start").exit_code == 0
     assert not cli.called("apply_policy")
+
+
+def test_run_starts_a_scoped_runner_with_its_policy(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, scoped_profile: None
+) -> None:
+    """`haibox run` starts a stopped runner implicitly; the policy must load."""
+
+    from haibox.runtime.base import ExecResult
+
+    assert _init(cli_runner, paths, "--egress-proxy", "--network", "scoped").exit_code == 0
+    assert invoke(cli_runner, paths, "container", "create").exit_code == 0
+    cli.calls.clear()
+
+    cli.exec_results.append(ExecResult(exit_code=0, stdout="hello\n", stderr=""))
+    result = invoke(cli_runner, paths, "run", "echo", "hello")
+    assert result.exit_code == 0, result.output
+    assert cli.called("apply_policy")
+    assert cli.called("verify_policy")

@@ -50,6 +50,11 @@ def _ensure_scoped_policy(
     if engagement.runtime.network_mode != "scoped":
         return
     net_info = runtime.network_inspect(spec.network)
+    if not net_info.internal:
+        raise ContainerError(
+            f"network {spec.network!r} is not internal; refusing to start a scoped "
+            "runner on a network that can route off the bridge"
+        )
     bridge = net_info.bridge_interface
     if bridge is None:
         raise ContainerError(
@@ -123,6 +128,10 @@ def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerR
             data={"name": spec.name, "image": spec.image},
         )
     if info is None or not info.running:
+        # An existing, stopped container has no guarantee that the table is
+        # still loaded (a reboot drops it), so reload it before the runner can
+        # execute anything.
+        _ensure_scoped_policy(obj, engagement, spec, runtime)
         runtime.start_container(spec.name)
         obj.audit(
             "container.started",
