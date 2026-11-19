@@ -1,4 +1,12 @@
-"""Workspace disk quotas: parsing, the container shape, and the host bound."""
+"""Workspace disk quotas: parsing, the refusal, and the host accounting.
+
+The workspace is an independently bind-mounted host directory, so neither
+Docker's writable-layer ``--storage-opt size=`` nor a start-time size check
+bounds it while a runner is writing.  PR #23 therefore does **not** claim a
+strict workspace quota: a requested quota is refused, and the missing
+enforcement is tracked as a release blocker.  These tests pin that decision so
+the misleading storage-opt behaviour cannot come back unnoticed.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from haibox.engagement import EngagementManager
-from haibox.errors import ValidationError
+from haibox.errors import EngagementError, ValidationError
 from haibox.models import Scope
 from haibox.runtime.spec import ContainerSpec, quota_bytes, workspace_usage
 
@@ -52,44 +60,40 @@ def test_quota_bytes_rejects_nonsense() -> None:
         quota_bytes("lots")
 
 
-def test_the_default_shape_has_no_quota(tmp_path: Path) -> None:
+def test_the_default_shape_has_no_storage_option(tmp_path: Path) -> None:
     spec = _spec(tmp_path)
     assert spec.workspace_quota == ""
     assert "--storage-opt" not in spec.to_create_args()
 
 
-def test_a_quota_becomes_a_storage_option(tmp_path: Path) -> None:
-    spec = _spec(tmp_path, workspace_quota="2g")
-    args = spec.to_create_args()
-    assert "--storage-opt" in args
-    assert args[args.index("--storage-opt") + 1] == "size=2g"
-    assert spec.describe()["workspace_quota"] == "2g"
+def test_a_requested_workspace_quota_is_refused_not_downgraded(tmp_path: Path) -> None:
+    """The bind-mounted workspace is not bounded, so the request must fail."""
 
-
-def test_an_invalid_quota_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValidationError):
-        _spec(tmp_path, workspace_quota="2 gigabytes")
-
-
-def test_a_workspace_over_the_quota_is_refused(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    payload = tmp_path / "payload.bin"
-    payload.write_bytes(b"x" * 4096)
-    (workspace / "payload.bin").write_bytes(b"x" * 4096)
     with pytest.raises(ValidationError) as excinfo:
-        _spec(tmp_path, workspace_quota="1k")
-    assert "over the" in str(excinfo.value)
+        _spec(tmp_path, workspace_quota="2g")
+    message = str(excinfo.value)
+    assert "not enforced" in message
+    assert "bind mount" in message
 
 
-def test_workspace_usage_counts_the_tree(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    (workspace / "nested").mkdir(parents=True)
-    (workspace / "nested" / "file.bin").write_bytes(b"x" * 8192)
-    assert workspace_usage(workspace) >= 8192
+def test_the_engagement_refuses_the_quota_before_creating_anything(tmp_path: Path) -> None:
+    from haibox.paths import Paths
+
+    paths = Paths(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
+    paths.ensure()
+    with pytest.raises(EngagementError) as excinfo:
+        EngagementManager(paths).create(
+            "demo",
+            scope=Scope(allowed=["10.10.20.5"]),
+            uid=1000,
+            gid=1000,
+            workspace_quota="1g",
+        )
+    assert "not enforced" in str(excinfo.value)
+    assert not paths.engagement_dir("demo").exists()
 
 
-def test_the_engagement_freezes_the_quota(tmp_path: Path) -> None:
+def test_an_engagement_without_a_quota_never_emits_a_storage_option(tmp_path: Path) -> None:
     from haibox.paths import Paths
 
     paths = Paths(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
@@ -99,9 +103,13 @@ def test_the_engagement_freezes_the_quota(tmp_path: Path) -> None:
         scope=Scope(allowed=["10.10.20.5"]),
         uid=1000,
         gid=1000,
-        workspace_quota="1g",
     )
-    assert engagement.runtime.workspace_quota == "1g"
     spec = ContainerSpec.from_engagement(engagement, paths)
-    assert spec.workspace_quota == "1g"
-    assert "size=1g" in spec.to_create_args()
+    assert "--storage-opt" not in spec.to_create_args()
+
+
+def test_workspace_usage_counts_the_tree(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    (workspace / "nested").mkdir(parents=True)
+    (workspace / "nested" / "file.bin").write_bytes(b"x" * 8192)
+    assert workspace_usage(workspace) >= 8192

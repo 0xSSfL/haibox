@@ -26,7 +26,6 @@ _NAME_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
 _NETWORK_RE = re.compile(r"^(haibox-[a-z0-9][a-z0-9-]{0,61}|none)$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MEMORY_RE = re.compile(r"^[1-9][0-9]*[bkmg]?$", re.IGNORECASE)
-_QUOTA_RE = re.compile(r"^[1-9][0-9]*[bkmg]?$", re.IGNORECASE)
 _IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@:+-]*$")
 
 _QUOTA_MULTIPLIERS = {"b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
@@ -117,17 +116,20 @@ class ContainerSpec:
             if self.healthcheck.command.startswith("-"):
                 raise ValidationError("healthcheck command must not start with '-'")
         if self.workspace_quota:
-            if not _QUOTA_RE.fullmatch(self.workspace_quota):
-                raise ValidationError(
-                    "workspace quota must look like '512m', '2g', or '1073741824'"
-                )
-            quota = quota_bytes(self.workspace_quota)
-            used = workspace_usage(self.workspace)
-            if used > quota:
-                raise ValidationError(
-                    f"the workspace uses {used} bytes, which is over the "
-                    f"{quota} byte quota"
-                )
+            # The workspace is an independently bind-mounted host directory.
+            # Docker's ``--storage-opt size=`` bounds the container's writable
+            # layer, not a bind mount, so it would not enforce this limit — and
+            # on a daemon without project-quota support it would make the
+            # container impossible to create.  Until a real filesystem quota is
+            # implemented, a requested workspace quota is refused instead of
+            # silently downgraded to an advisory check.
+            raise ValidationError(
+                "a strict workspace quota is not enforced by this build: the workspace "
+                "is a bind mount, so neither the Docker writable-layer quota nor a "
+                "start-time size check bounds it during execution.  Remove "
+                "--workspace-quota; strict enforcement is tracked as a release blocker "
+                "in docs/roadmap.md"
+            )
         if self.labels.get("haibox.managed") != "true":
             raise ValidationError("container must carry the haibox.managed=true label")
         if not self.workspace.is_absolute() or not self.scope_file.is_absolute():
@@ -220,11 +222,6 @@ class ContainerSpec:
         ]
         for capability in self.capabilities:
             args.extend(["--cap-add", capability])
-        if self.workspace_quota:
-            # Docker caps the container's writable layer with the storage
-            # option.  The workspace itself is a bind mount, so the bound on
-            # it is enforced by the host side; see docs/architecture.md.
-            args.extend(["--storage-opt", f"size={self.workspace_quota}"])
         if self.healthcheck is not None:
             # Docker runs this with /bin/sh -c inside the runner.  The value is
             # one argv element, so the host never shells out to build it.
