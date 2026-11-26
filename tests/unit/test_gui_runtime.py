@@ -13,6 +13,7 @@ import stat
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -43,6 +44,22 @@ ENGAGEMENT_ID = "gui-a"
 IMAGE = "haibox/gui:0.1.0"
 NETWORK = "haibox-gui-a-net"
 CONTAINER = "haibox-gui-a"
+
+
+def _wait_for(predicate: object, *, attempts: int = 100, delay: float = 0.02) -> bool:
+    """Poll ``predicate`` until it is true or the attempts run out.
+
+    Background threads make ordering observable but not atomic: the socket file
+    exists after ``bind()`` yet before ``chmod()`` has run, so reading the mode
+    the instant the path appears races the relay.  Polling moves the assertion
+    to the end state instead of the sampling moment.
+    """
+
+    for _ in range(attempts):
+        if predicate():  # type: ignore[operator]
+            return True
+        threading.Event().wait(delay)
+    return False
 
 
 # --------------------------------------------------------------------- fixtures
@@ -613,12 +630,14 @@ def test_relay_stop_releases_the_socket(tmp_path: Path) -> None:
     relay = GuiRelay(runtime, spec, socket_path)
     thread = threading.Thread(target=relay.serve_forever, daemon=True)
     thread.start()
-    for _ in range(40):
-        if socket_path.exists():
-            break
-        threading.Event().wait(0.05)
-    assert socket_path.exists(), "serve_forever never bound the socket"
-    assert stat.S_IMODE(socket_path.stat().st_mode) == 0o600
+    assert _wait_for(lambda: socket_path.exists()), "serve_forever never bound the socket"
+    # bind() creates the inode and chmod() narrows it afterwards, so the mode
+    # can still be the umask default for a moment.  Poll rather than assuming
+    # the two syscalls complete atomically; reading the mode the instant the
+    # path appears raced the relay and made this test flaky under load.
+    assert _wait_for(
+        lambda: socket_path.exists() and stat.S_IMODE(socket_path.stat().st_mode) == 0o600
+    ), f"relay socket mode is {oct(stat.S_IMODE(socket_path.stat().st_mode))}, expected 0o600"
     relay.request_stop()
     thread.join(timeout=5)
     assert not thread.is_alive(), "serve_forever did not stop"
@@ -668,3 +687,36 @@ def test_relay_does_not_leave_a_socket_behind_when_binding_fails(
     with pytest.raises(GuiRelayError, match="cannot bind the relay socket"):
         relay._listen()
     assert not socket_path.exists()
+
+
+def test_relay_does_not_delete_a_socket_it_did_not_bind(tmp_path: Path) -> None:
+    """If ``bind`` loses a race, the winner's socket must survive.
+
+    ``_listen`` removes the socket inode when a later step fails, because
+    ``bind`` created it.  That cleanup must not fire when ``bind`` itself
+    failed: the path then belongs to another process, and deleting it would
+    break a relay that is already serving.
+    """
+
+    private = tmp_path / "runtime"
+    private.mkdir(mode=0o700)
+    engagement = _engagement()
+    spec = GuiSessionSpec.from_engagement(engagement)
+    socket_path = private / "gui-a.sock"
+
+    # Another relay already owns the path.
+    other = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    other.bind(str(socket_path))
+    try:
+        relay = GuiRelay(_relay_runtime(engagement), spec, socket_path)
+        # Defeat the pre-bind guard so bind() itself is the call that fails,
+        # which is the race this test is about.
+        with (
+            mock.patch.object(Path, "exists", return_value=False),
+            mock.patch.object(Path, "is_symlink", return_value=False),
+            pytest.raises(GuiRelayError, match="cannot bind the relay socket"),
+        ):
+            relay._listen()
+        assert socket_path.exists(), "the other relay's socket was deleted"
+    finally:
+        other.close()

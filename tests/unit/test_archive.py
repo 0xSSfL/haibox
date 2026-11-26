@@ -303,12 +303,54 @@ def test_import_refuses_a_scope_that_does_not_compile(
 
     _rewrite(report.path, replace={"scope.json": bad_scope}, patch_files=_fix_checksum)
 
-    # The rewritten archive is consistent, so it verifies; the scope is what
-    # must be refused.
-    verify_archive(report.path)
+    # Verification itself now refuses the scope, so ``import --check`` and a
+    # real import agree on validity.
+    with pytest.raises(ArchiveError, match="does not compile"):
+        verify_archive(report.path)
 
     with pytest.raises(ArchiveError, match="does not compile"):
         import_engagement(prepared_paths, report.path, as_id="restored")
 
     assert not prepared_paths.engagement_dir("restored").exists()
     assert not (prepared_paths.engagements_dir / ".import-restored").exists()
+
+
+def test_a_rejected_import_leaves_an_existing_engagement_intact(
+    prepared_paths: Paths, engagement, tmp_path: Path
+) -> None:
+    """``--force`` must not destroy the existing engagement on a rejected import.
+
+    ``import_engagement`` removes ``root`` before swapping the staging directory
+    in.  The scope compile has to happen before that, or a bad archive replaces
+    a working engagement with nothing.
+    """
+
+    _prepare(prepared_paths, engagement, tmp_path, evidence=False)
+    report = export_engagement(prepared_paths, "demo")
+    bad_scope = json.dumps(
+        {"allowed": ["not a valid host!!"], "excluded": [], "allowed_ports": [], "notes": ""},
+        indent=2,
+        sort_keys=True,
+    ).encode("utf-8")
+
+    def _fix_checksum(files: list[dict[str, object]]) -> list[dict[str, object]]:
+        for item in files:
+            if item["path"] == "scope.json":
+                item["sha256"] = hashlib.sha256(bad_scope).hexdigest()
+                item["size"] = len(bad_scope)
+        return files
+
+    _rewrite(report.path, replace={"scope.json": bad_scope}, patch_files=_fix_checksum)
+
+    # The engagement the import would replace, with a marker to prove it is
+    # still the original directory afterwards.
+    root = prepared_paths.engagement_dir("demo")
+    marker = root / "workspace" / "keep-me.txt"
+    marker.write_text("original\n", encoding="utf-8")
+
+    with pytest.raises(ArchiveError, match="does not compile"):
+        import_engagement(prepared_paths, report.path, as_id="demo", force=True)
+
+    assert root.is_dir()
+    assert marker.read_text(encoding="utf-8") == "original\n"
+    assert not (prepared_paths.engagements_dir / ".import-demo").exists()
