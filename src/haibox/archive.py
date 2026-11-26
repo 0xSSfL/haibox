@@ -345,6 +345,15 @@ def verify_archive(archive: Path) -> ArchiveManifest:
                 if audit_handle is None:
                     raise ArchiveError("archive is missing its audit log")
                 log_path.write_bytes(audit_handle.read())
+            # Compile the scope here, not only on the import path, so that
+            # ``import --check`` reports what a real import would do instead of
+            # approving an archive the import then rejects.
+            scope_handle = tar.extractfile("scope.json")
+            if scope_handle is None:
+                raise ArchiveError("archive is missing its scope")
+            scope_path = Path(temp_dir) / "scope.json"
+            scope_path.write_bytes(scope_handle.read())
+            _require_compilable_scope(scope_path)
             verification = AuditLog(log_path).verify()
             if manifest.audit_entries and not verification.valid:
                 raise ArchiveError(f"archive audit chain is broken: {verification.error}")

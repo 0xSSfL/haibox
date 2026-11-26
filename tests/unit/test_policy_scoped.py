@@ -109,6 +109,55 @@ class TestClassifyEntry:
         assert classify_entry("2001:db8::/32:443") is None
         assert classify_entry("[2001:db8::/32]:443") is None
 
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            # Trailing junk after the bracket: the port must not be guessed.
+            "[::1]junk",
+            "[::1]]",
+            "[::1]]:443",
+            "[10.0.0.1]:443]",
+            "[10.0.0.1]]/8",
+            "[10.0.0.1]/8",
+            "[10.0.0.1]:443/",
+            "[10.0.0.1]::",
+            # Empty, zero, out-of-range, and non-numeric ports.
+            "[10.0.0.1]:",
+            "[10.0.0.1]:0",
+            "[10.0.0.1]:65536",
+            "[10.0.0.1]:99999",
+            "[10.0.0.1]:abc",
+            "[10.0.0.1]:0x1bb",
+            "[10.0.0.1]:\uff10",  # a non-ASCII digit is not a port
+            # A port the matcher accepts but this parser would drop entirely;
+            # dropping it widened the rule to every port with no error at all.
+            "[10.0.0.1]:+443",
+            "[::1]: 443",
+            "[fe80::1%eth0]:\t443",
+        ],
+    )
+    def test_a_malformed_bracketed_entry_is_not_enforceable(self, entry: str) -> None:
+        """The bracket branch must be strict, not merely trim.
+
+        Every one of these is rejected by ``ScopeMatcher``.  An earlier version
+        ignored the remainder after ``]``, so ``[10.0.0.1]:+443`` was split into
+        host ``10.0.0.1`` with **no port** while the matcher pinned port 443 —
+        the generated rule accepted every port and nothing raised.
+        """
+
+        assert classify_entry(entry) is None, entry
+
+    def test_a_well_formed_bracketed_entry_still_keeps_its_port(self) -> None:
+        """The strictness must not break the valid forms."""
+
+        assert classify_entry("[::1]:443").port == 443  # type: ignore[union-attr]
+        rule = classify_entry("[2001:db8::1]:8443")
+        assert rule is not None
+        assert rule.port == 8443
+        bare = classify_entry("[::1]")
+        assert bare is not None
+        assert bare.port is None
+
 
 class TestNetworkRules:
     def test_addresses_are_enforceable(self) -> None:
@@ -194,6 +243,16 @@ _PARITY_ENTRIES = (
     "10.0.0.1:0",
     "not a host",
     "10.0.0.1:99999",
+    # Bracketed forms: the branch that silently widened to every port.
+    "[::1]junk",
+    "[::1]]",
+    "[10.0.0.1]:",
+    "[10.0.0.1]:0",
+    "[10.0.0.1]:65536",
+    "[10.0.0.1]:abc",
+    "[10.0.0.1]:+443",
+    "[::1]: 443",
+    "[10.0.0.1]:443/",
 )
 
 

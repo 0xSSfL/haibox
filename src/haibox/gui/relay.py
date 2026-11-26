@@ -57,9 +57,9 @@ class GuiRelay:
         try:
             info = self.runtime.inspect_container(self.spec.container)
         except RuntimeFailure as exc:
-            # The runtime reports a missing or uninspectable container as a
-            # ContainerError; surface it as a relay error so the caller sees one
-            # error type from this class.
+            # The runtime reports a missing container as a ContainerError and an
+            # unreachable daemon as a RuntimeFailure; both are covered here, so
+            # the caller sees one error type from this class.
             raise GuiRelayError(
                 f"cannot inspect container {self.spec.container!r}: {exc}"
             ) from exc
@@ -82,17 +82,22 @@ class GuiRelay:
         if self.socket_path.exists() or self.socket_path.is_symlink():
             raise GuiRelayError(f"relay socket already exists: {self.socket_path}")
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        bound = False
         try:
             listener.bind(str(self.socket_path))
+            bound = True
             self.socket_path.chmod(0o600)
             listener.listen(max(2, self.spec.limits.max_connections))
         except OSError as exc:
             listener.close()
             # bind() creates the socket inode; a failure in chmod() or listen()
             # would otherwise leave a stale file behind that blocks the next
-            # attempt.
-            with contextlib.suppress(OSError):
-                self.socket_path.unlink(missing_ok=True)
+            # attempt.  Only remove it when this call ran bind(): if bind()
+            # itself failed because another process won the path, that socket is
+            # not ours to delete.
+            if bound:
+                with contextlib.suppress(OSError):
+                    self.socket_path.unlink(missing_ok=True)
             raise GuiRelayError(f"cannot bind the relay socket: {exc}") from exc
         listener.settimeout(0.5)
         return listener
