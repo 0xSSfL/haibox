@@ -28,6 +28,7 @@ import yaml
 from haibox.audit import AuditLog
 from haibox.errors import ArchiveError, EngagementError
 from haibox.paths import Paths, validate_engagement_id
+from haibox.scope import load_scope, validate_scope
 from haibox.utils.time import iso_now
 from haibox.version import __version__
 
@@ -356,6 +357,26 @@ def verify_archive(archive: Path) -> ArchiveManifest:
     return manifest
 
 
+def _require_compilable_scope(scope_path: Path) -> None:
+    """Refuse an imported scope the matcher could not evaluate.
+
+    ``Scope`` structural validation only trims strings.  A scope file that
+    loads but does not compile denies every target at match time, so importing
+    one would restore an engagement whose scope reads as authorized and
+    enforces nothing.
+    """
+
+    try:
+        scope = load_scope(scope_path)
+    except Exception as exc:
+        raise ArchiveError(f"archive scope is unreadable: {exc}") from exc
+    validation = validate_scope(scope, allow_empty=True)
+    if not validation.valid:
+        raise ArchiveError(
+            "archive scope does not compile: " + "; ".join(validation.errors)
+        )
+
+
 def import_engagement(
     paths: Paths,
     archive: Path,
@@ -410,6 +431,16 @@ def import_engagement(
         _rewrite_id(staging / "engagement.yaml", engagement_id)
     for directory in ("workspace", "evidence", "reports"):
         (staging / directory).mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    # An imported scope is a write path like any other: it must compile, or the
+    # restored engagement silently denies every target.  Fail before the
+    # staging directory is swapped in, so a rejected archive leaves the
+    # existing engagement untouched.
+    try:
+        _require_compilable_scope(staging / "scope.json")
+    except ArchiveError:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
     if root.exists():
         shutil.rmtree(root)

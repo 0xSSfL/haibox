@@ -7,6 +7,7 @@ traversal, secrets, and a target that already exists.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import tarfile
@@ -271,3 +272,43 @@ def test_restored_evidence_stays_read_only(
     assert EvidenceStore(prepared_paths.evidence_dir("copy")).verify().valid
     for path in (prepared_paths.evidence_dir("copy")).glob("ev-*"):
         assert path.stat().st_mode & 0o777 == 0o400
+
+
+def test_import_refuses_a_scope_that_does_not_compile(
+    prepared_paths: Paths, engagement, tmp_path: Path
+) -> None:
+    """A restored scope must compile, or the engagement denies every target.
+
+    The scope is replaced and the manifest checksum rebuilt together, so the
+    archive is internally consistent: the only thing wrong with it is that its
+    scope names an entry the matcher cannot evaluate.
+    """
+
+    _prepare(prepared_paths, engagement, tmp_path, evidence=False)
+    report = export_engagement(prepared_paths, "demo")
+    bad_scope = json.dumps(
+        {"allowed": ["not a valid host!!"], "excluded": [], "allowed_ports": [], "notes": ""},
+        indent=2,
+        sort_keys=True,
+    ).encode("utf-8")
+
+    def _fix_checksum(files: list[dict[str, object]]) -> list[dict[str, object]]:
+        # Keep the archive internally consistent so the checksum check is not
+        # what rejects it: the scope's *content* must be the reason.
+        for item in files:
+            if item["path"] == "scope.json":
+                item["sha256"] = hashlib.sha256(bad_scope).hexdigest()
+                item["size"] = len(bad_scope)
+        return files
+
+    _rewrite(report.path, replace={"scope.json": bad_scope}, patch_files=_fix_checksum)
+
+    # The rewritten archive is consistent, so it verifies; the scope is what
+    # must be refused.
+    verify_archive(report.path)
+
+    with pytest.raises(ArchiveError, match="does not compile"):
+        import_engagement(prepared_paths, report.path, as_id="restored")
+
+    assert not prepared_paths.engagement_dir("restored").exists()
+    assert not (prepared_paths.engagements_dir / ".import-restored").exists()

@@ -207,6 +207,67 @@ def test_engagement_init_rejects_an_invalid_id(
     assert not (paths.data_dir / "escape").exists()
 
 
+def test_engagement_init_refuses_a_scope_that_does_not_compile(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    """A create path must compile the scope, not just trim it.
+
+    ``Scope`` structural validation accepts any non-empty string, but the
+    matcher compiles entries later.  Writing an uncompilable scope would create
+    an engagement that silently denies every target.
+    """
+
+    result = invoke(
+        cli_runner,
+        paths,
+        "engagement",
+        "init",
+        "bad",
+        "--target",
+        "not a valid host!!",
+    )
+    assert result.exit_code != 0
+    assert result.exception is not None
+    assert "invalid scope" in str(result.exception)
+    assert not paths.engagement_dir("bad").exists()
+
+    # The same gap made a CIDR:port entry (which the matcher cannot evaluate)
+    # look acceptable at creation time.
+    result = invoke(
+        cli_runner,
+        paths,
+        "engagement",
+        "init",
+        "cidrport",
+        "--target",
+        "10.0.0.0/8:443",
+    )
+    assert result.exit_code != 0
+    assert not paths.engagement_dir("cidrport").exists()
+
+
+def test_engagement_init_normalises_the_scope_it_writes(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    result = invoke(
+        cli_runner,
+        paths,
+        "engagement",
+        "init",
+        "demo",
+        "--target",
+        "198.51.100.77/24",
+        "--target",
+        "198.51.100.0/24",
+        "--target",
+        "10.0.0.1:443",
+    )
+    assert result.exit_code == 0, result.output
+    written = json.loads(paths.scope_file("demo").read_text(encoding="utf-8"))
+    # Host bits cleared, duplicate dropped, port kept.
+    assert written["allowed"] == ["198.51.100.0/24", "10.0.0.1:443"]
+
+
 def test_container_lifecycle(
     cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
 ) -> None:
