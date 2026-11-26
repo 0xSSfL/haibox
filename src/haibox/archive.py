@@ -26,7 +26,7 @@ from typing import Any
 import yaml
 
 from haibox.audit import AuditLog
-from haibox.errors import ArchiveError, EngagementError
+from haibox.errors import ArchiveError, EngagementError, ScopeError
 from haibox.paths import Paths, validate_engagement_id
 from haibox.scope import load_scope, validate_scope
 from haibox.utils.time import iso_now
@@ -368,7 +368,7 @@ def _require_compilable_scope(scope_path: Path) -> None:
 
     try:
         scope = load_scope(scope_path)
-    except Exception as exc:
+    except ScopeError as exc:
         raise ArchiveError(f"archive scope is unreadable: {exc}") from exc
     validation = validate_scope(scope, allow_empty=True)
     if not validation.valid:
