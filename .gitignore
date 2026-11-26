@@ -19,3 +19,7 @@ build/
 
 # MkDocs build output
 site/
+
+# Reference checkout of the Exegol project (ThePorgs org), cloned for
+# comparison only. Not part of HAIBOX and never built or shipped.
+haibox-refrence/
