@@ -175,8 +175,29 @@ After a feature or fix is complete and `make check` passes:
    - a task checklist using `- [x]` for completed work and `- [ ]` for
      follow-ups;
    - links to the relevant ADR or issue.
-5. Merge/push to `main` only after the checks pass and the description is
-   complete. Never merge unverified or failing work.
+5. Test everything before merging: run `make check` (and the relevant
+   integration, image, or docs commands) against the final branch, not just the
+   state you started from.
+6. **Merge the PR yourself once the checks pass.** The owner does not merge for
+   you: opening a green PR and stopping is an unfinished task. Merge with
+   `gh pr merge <number> --merge`, which matches the repository history (every
+   merged PR is a two-parent merge commit), then confirm `main` is updated.
+   Never merge unverified or failing work, and never merge with a failing or
+   missing required check.
+
+### Parallel work with subagents
+
+When a task has independent pieces, dispatch subagents to work them in parallel
+instead of serializing everything in the main thread:
+
+- split the work into pieces that do not touch the same files, and give each
+  subagent one piece with explicit scope;
+- keep read-only investigation (mapping call sites, reviewing a diff, hunting
+  for bypasses) on the read-only agent so it cannot race your edits;
+- do not let two subagents edit the same file at once;
+- verify each subagent's claims yourself before trusting them — a report is
+  evidence, not proof;
+- run the full check gate once, after every piece has landed, not per piece.
 
 ## Releasing
 
