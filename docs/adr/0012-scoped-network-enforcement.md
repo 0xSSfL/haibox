@@ -1,7 +1,7 @@
 # ADR-0012: Scoped network enforcement — host boundary
 
 - Status: Accepted; implemented in M2, with three defects found in review on
-  2026-11-17 fixed and a fourth found on 2026-11-26 (see *Defects found in
+  2026-11-17 fixed and two more found on 2026-11-26 (see *Defects found in
   review*). Enforcement is structural (no route off the runner segment) plus a
   host-side policy the runner cannot start without. Negative integration tests
   against a real Docker endpoint and a controlled egress path remain open (see
@@ -192,7 +192,7 @@ made the enforcement claim false.
    `comment "..."` clause is stripped before matching, so a rule-shaped string
    inside a comment cannot satisfy a check.
 
-## Defect found in review (2026-11-26)
+## Defects found in review (2026-11-26)
 
 4. **A CIDR entry with a port made the policy wider than the matcher.**
    `_split_host_port()` in `policy/scope_rules.py` stripped a `:port` suffix
@@ -212,6 +212,39 @@ made the enforcement claim false.
    matrix of entry shapes — the network layer may be narrower than the matcher
    (that is how host names are refused), but it must never accept an entry the
    matcher rejects.
+
+5. **The first fix for defect 4 was incomplete: the bracketed branch stayed
+   loose.** Guarding only the CIDR case left `_split_host_port()`'s
+   `startswith("[")` branch taking `host = value[1:closing]` and
+   `rest = value[closing + 1:]` **without validating `rest`**. Any remainder that
+   was not exactly `":" + digits` was silently ignored and the host returned with
+   `port=None`, so:
+
+   - `[10.0.0.1]/8`, `[::1]junk`, `[10.0.0.1]:`, `[10.0.0.1]:abc`, `[::1]]`
+     produced `ip daddr 10.0.0.1 accept` while `ScopeMatcher` rejected the
+     entry — the same widening as defect 4; and
+   - `[10.0.0.1]:+443` and `[::1]: 443` were split into host + **no port**
+     while the matcher pinned port 443, so the rule accepted **every port**.
+     Nothing raised, `validate_scope` reported `valid=True`, and the scope file
+     read as port-restricted. This was the worst form found: a silent
+     widening rather than a crash.
+
+   `str.isdigit()` also accepted non-ASCII digits, so `[10.0.0.1]:０` yielded
+   `port=0` while the matcher refused it. **Fix:** the split is now strict in
+   both branches. Anything that is not exactly one host followed by `:` and an
+   ASCII port in `1..65535` returns the entry unsplit, so `classify_entry()`
+   fails to parse it and refuses it. Regression tests cover each malformed
+   bracketed shape plus the valid forms, and the parity matrix includes the
+   bracket cases. A 51k-input sweep over brackets, ports, CIDRs, whitespace and
+   random fuzz found zero remaining "network accepts, matcher rejects" cases on
+   either the allowed or the excluded side.
+
+   Recorded rather than edited away because the lesson is the invariant, not the
+   patch: the first fix was written from a single example (`CIDR:port`) instead
+   of from the property, so it closed the example and left the class of bug
+   open. The property is that **entry parsing on the network side must be at
+   least as strict as `ScopeMatcher`'s, everywhere**, and it is now tested that
+   way.
 
 The generator and verifier are also covered by a captured `nft list table`
 listing: the ruleset was loaded with `unshare -rn nft -f` (a user namespace with
