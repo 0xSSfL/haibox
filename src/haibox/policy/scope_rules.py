@@ -55,7 +55,15 @@ class ScopeNetworkRules:
 
 
 def _split_host_port(entry: str) -> tuple[str, int | None]:
-    """Split ``host:port`` for entries that carry an explicit port."""
+    """Split ``host:port`` for entries that carry an explicit port.
+
+    A port suffix is only meaningful on a single address or a host name.  A
+    CIDR carries no port of its own: ``ScopeMatcher`` rejects ``10.0.0.0/8:443``
+    because it parses the whole entry as a network, so splitting the port here
+    would let the network layer accept an entry the advisory matcher cannot
+    evaluate — making enforcement wider than the scope.  Such an entry is left
+    intact so both layers refuse it (ADR-0012).
+    """
 
     value = entry.strip()
     if value.startswith("["):
@@ -65,11 +73,15 @@ def _split_host_port(entry: str) -> tuple[str, int | None]:
             return value, None
         host = value[1:closing]
         rest = value[closing + 1 :]
+        if "/" in host:
+            return value, None
         if rest.startswith(":") and rest[1:].isdigit():
             return host, int(rest[1:])
         return host, None
     if value.count(":") == 1:
         host, _, port = value.partition(":")
+        if "/" in host:
+            return value, None
         if port.isdigit() and 1 <= int(port) <= 65535:
             return host, int(port)
     return value, None
