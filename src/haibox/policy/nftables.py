@@ -34,11 +34,19 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from haibox.errors import RuntimeFailure, ScopeError
 from haibox.models import Scope
 from haibox.policy.scope_rules import ScopeNetworkRules, network_rules
-from haibox.runtime.process import CommandRunner
+
+if TYPE_CHECKING:
+    # Imported for annotations only.  Importing ``haibox.runtime.process``
+    # eagerly would pull in ``haibox.runtime``, which imports
+    # ``haibox.runtime.docker_cli``, which imports this module back: the
+    # resulting cycle only resolves if ``haibox.runtime`` happens to be
+    # imported first, so ``import haibox.policy`` failed on its own.
+    from haibox.runtime.process import CommandRunner
 
 _BRIDGE_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,15}$")
 

@@ -1,11 +1,12 @@
 # ADR-0012: Scoped network enforcement — host boundary
 
 - Status: Accepted; implemented in M2, with three defects found in review on
-  2026-11-17 fixed (see *Defects found in review*). Enforcement is structural (no
-  route off the runner segment) plus a host-side policy the runner cannot start
-  without. Negative integration tests against a real Docker endpoint and a
-  controlled egress path remain open (see `docs/roadmap.md`).
-- Date: 2026-11-16, revised 2026-11-17
+  2026-11-17 fixed and a fourth found on 2026-11-26 (see *Defects found in
+  review*). Enforcement is structural (no route off the runner segment) plus a
+  host-side policy the runner cannot start without. Negative integration tests
+  against a real Docker endpoint and a controlled egress path remain open (see
+  `docs/roadmap.md`).
+- Date: 2026-11-16, revised 2026-11-17 and 2026-11-26
 - Related: ADR-0003 (scope enforcement layers), ADR-0010 (scoped connectivity
   profile), ADR-0008 (engagement network isolation), ADR-0009 (removal of the
   legacy `internal` profile)
@@ -190,6 +191,27 @@ made the enforcement claim false.
    rules, and rejects any accept rule the scope does not authorize. The
    `comment "..."` clause is stripped before matching, so a rule-shaped string
    inside a comment cannot satisfy a check.
+
+## Defect found in review (2026-11-26)
+
+4. **A CIDR entry with a port made the policy wider than the matcher.**
+   `_split_host_port()` in `policy/scope_rules.py` stripped a `:port` suffix
+   before testing for `/`, so `classify_entry("10.0.0.0/8:443")` returned an
+   `AddressRule` with `port=443` and the generator emitted
+
+       ip daddr 10.0.0.0/8 tcp dport 443 accept
+       ip daddr 10.0.0.0/8 udp dport 443 accept
+
+   while `_rule_from_entry()` in `scope.py` tests for `/` first and passes the
+   whole string to `ip_network()`, so `ScopeMatcher` raised
+   `invalid CIDR or hostname`. The network layer therefore accepted a target the
+   advisory matcher could not evaluate. **Fix:** a CIDR carries no port of its
+   own, so the suffix is left intact and both layers refuse the entry. This is
+   the same direction as defect 2: narrow the network side, never widen
+   enforcement. Regression tests now assert the directional invariant over a
+   matrix of entry shapes — the network layer may be narrower than the matcher
+   (that is how host names are refused), but it must never accept an entry the
+   matcher rejects.
 
 The generator and verifier are also covered by a captured `nft list table`
 listing: the ruleset was loaded with `unshare -rn nft -f` (a user namespace with

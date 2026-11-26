@@ -29,6 +29,10 @@ images/
   full/
     Dockerfile
     manifest.yaml
+  gui/
+    Dockerfile
+    manifest.yaml
+    packages.lock
 ```
 
 The manifest is the source of truth for:
@@ -63,12 +67,14 @@ functional smoke test, against the built image.
 | `ad-security` | `haibox/core:0.1.0` | Kerberos, LDAP, SMB, Impacket |
 | `osint` | `haibox/web-security:0.1.0` | DNS, metadata, public-source collection |
 | `full` | `haibox/web-security:0.1.0` | Combined package set |
+| `gui` | Fedora 46 pre-release snapshot | Experimental Xpra desktop session (status `experimental`; `haibox gui` stays disabled until the manifest is promoted) |
 
-> **Build status.** All six images are built and verified, and each has a
+> **Build status.** All six catalog images are built and verified, and each has a
 > recorded scan baseline. The scan gate is open on dependency findings, so no
-> image is security-approved yet. Verification and scanning results are
-> recorded in the top-level `README.md`, `docs/image-catalog.md`, and
-> `docs/image-validation.md`.
+> image is security-approved yet. `gui` is the exception: its scan is green
+> through the Grype fallback, but its base is a pre-release snapshot, so it stays
+> `experimental`. Verification and scanning results are recorded in the top-level
+> `README.md`, `docs/image-catalog.md`, and `docs/image-validation.md`.
 
 Build, verify, and scan from the repository root:
 

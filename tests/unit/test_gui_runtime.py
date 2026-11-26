@@ -603,7 +603,11 @@ def test_relay_stop_releases_the_socket(tmp_path: Path) -> None:
     private = tmp_path / "runtime"
     private.mkdir(mode=0o700)
     engagement = _engagement()
-    runtime = FakeRuntime()
+    # The relay verifies the container before it binds, so the fake runtime
+    # must own the engagement's managed, running runner.  With a bare
+    # FakeRuntime the thread raised before binding and the final assertion
+    # passed without the socket ever existing.
+    runtime = _relay_runtime(engagement)
     spec = GuiSessionSpec.from_engagement(engagement)
     socket_path = private / "gui-a.sock"
     relay = GuiRelay(runtime, spec, socket_path)
@@ -613,6 +617,54 @@ def test_relay_stop_releases_the_socket(tmp_path: Path) -> None:
         if socket_path.exists():
             break
         threading.Event().wait(0.05)
+    assert socket_path.exists(), "serve_forever never bound the socket"
+    assert stat.S_IMODE(socket_path.stat().st_mode) == 0o600
     relay.request_stop()
     thread.join(timeout=5)
+    assert not thread.is_alive(), "serve_forever did not stop"
+    assert not socket_path.exists()
+
+
+def test_relay_reports_a_missing_container_as_a_relay_error(tmp_path: Path) -> None:
+    """The runtime's error must not escape as a bare ContainerError.
+
+    A caller catching ``GuiError`` (the documented surface of this package)
+    would otherwise miss a missing container and crash instead of reporting it.
+    """
+
+    private = tmp_path / "runtime"
+    private.mkdir(mode=0o700)
+    engagement = _engagement()
+    spec = GuiSessionSpec.from_engagement(engagement)
+    # A bare FakeRuntime: the engagement's container was never registered.
+    relay = GuiRelay(FakeRuntime(), spec, private / "gui-a.sock")
+
+    with pytest.raises(GuiRelayError, match="cannot inspect container"):
+        relay._listen()
+    assert not (private / "gui-a.sock").exists()
+
+
+def test_relay_does_not_leave_a_socket_behind_when_binding_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``bind`` creates the inode; a later failure must not leak it.
+
+    A stale socket file makes every later attempt fail with "relay socket
+    already exists", so the relay could never recover without manual cleanup.
+    """
+
+    private = tmp_path / "runtime"
+    private.mkdir(mode=0o700)
+    engagement = _engagement()
+    spec = GuiSessionSpec.from_engagement(engagement)
+    socket_path = private / "gui-a.sock"
+    relay = GuiRelay(_relay_runtime(engagement), spec, socket_path)
+
+    def _boom(_self: Path, _mode: int) -> None:
+        raise OSError("simulated chmod failure")
+
+    monkeypatch.setattr(Path, "chmod", _boom)
+
+    with pytest.raises(GuiRelayError, match="cannot bind the relay socket"):
+        relay._listen()
     assert not socket_path.exists()

@@ -127,9 +127,8 @@ uv run haibox doctor
   `docs/image-catalog.md`, and a recorded gate decision exists for every one.
   Each still has unresolved HIGH/CRITICAL findings, so no catalog image is
   scan-clean and the release gate stays red; `docs/image-catalog.md` and
-  `docs/image-validation.md` are authoritative. `docs/user-guide.md` still says
-  only Web Security was scanned, and `images/README.md` omits `gui/` from its
-  tree and table; trust the catalog matrix.
+  `docs/image-validation.md` are authoritative, and both cover all six catalog
+  images plus `gui`.
 - `gui` is the only image with a green scan (0 HIGH/CRITICAL, exit 0), and it is
   green only through the Grype fallback because Trivy cannot scan Fedora. Its
   base is a pre-release Fedora snapshot, so the manifest `status` stays
