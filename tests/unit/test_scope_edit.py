@@ -13,9 +13,9 @@ import pytest
 
 from haibox.engagement import EngagementManager
 from haibox.errors import ScopeError
+from haibox.matching import rule_from_entry
 from haibox.models import Scope
 from haibox.paths import Paths
-from haibox.matching import rule_from_entry
 from haibox.scope import ScopeMatcher, diff_scopes, validate_scope
 from tests.conftest import invoke
 
