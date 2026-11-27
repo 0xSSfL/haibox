@@ -20,10 +20,13 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_hex
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from haibox.errors import EvidenceError
+from haibox.errors import EvidenceError, SinkError
 from haibox.utils.time import iso_now
+
+if TYPE_CHECKING:  # pragma: no cover - import cycle guard
+    from haibox.sink import Sink
 
 _API_VERSION = "haibox/v1"
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -136,8 +139,15 @@ def _open_without_links(path: Path) -> int:
 
 
 class EvidenceStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        sink: Sink | None = None,
+        engagement: str | None = None,
+    ) -> None:
         self.root = root
+        self.sink = sink
+        self.engagement = engagement
         self.manifest_path = root / "manifest.json"
 
     def _ensure_root(self) -> None:
@@ -366,7 +376,30 @@ class EvidenceStore:
                 if isinstance(exc, OSError):
                     raise EvidenceError(f"cannot store evidence: {exc}") from exc
                 raise
+            # Ship after the manifest write: the local copy is authoritative,
+            # and a sink failure is reported to the operator without undoing
+            # an entry the manifest already records.
+            self._ship(entry, destination)
         return entry
+
+    def _ship(self, entry: EvidenceEntry, source: Path) -> None:
+        """Copy the artifact into the off-VM sink, failing closed.
+
+        The local copy stays authoritative.  When the sink is configured and
+        the copy fails, the command reports it, because the operator must know
+        that the artifact did not leave the workstation.
+        """
+
+        if self.sink is None or not self.sink.configured:
+            return
+        engagement = self.engagement or self.root.parent.name
+        try:
+            self.sink.store_evidence(engagement, entry.id, source)
+        except SinkError as exc:
+            raise EvidenceError(
+                f"the evidence was stored in {source} but the off-VM sink copy failed: "
+                f"{exc}"
+            ) from exc
 
     def add_bytes(
         self,

@@ -184,28 +184,107 @@ hardens trusted storage.
       under `unshare -rn nft -f` and pass read-back verification, and the
       host-bound block was demonstrated at packet level inside `unshare -rmn`.
       Neither touches a Docker network.
-- [ ] provide controlled external egress for the `scoped` profile.
-      A runner on a `scoped` network cannot reach an authorized external target
-      either, because the plan above removes the route. TPROXY into a gateway is
-      the most promising direction; it is not designed or implemented.
-- [ ] add negative integration tests proving a runner cannot bypass scope even
+- [x] provide controlled external egress for the `scoped` profile.
+      *Designed (2026-11-17, ADR-0013) and implemented (2026-11-18):* TPROXY cannot
+      work — ADR-0012 proved the runner's packet to an external address never
+      leaves the bridge, and the runner may not add a route because all
+      capabilities are dropped. The direction is a **scope-enforcing proxy**: the
+      runner keeps no route and no capability, gains `HTTP_PROXY`/`HTTPS_PROXY`
+      with an empty `NO_PROXY`, and the proxy refuses every destination the
+      scope does not authorise (same matcher, exclusions win) plus the
+      loopback, link-local, and metadata ranges whatever the scope says.
+      *Implemented:* the proxy runs in its own container. It joins the internal
+      engagement network the runner is on and, second, an *egress segment* — a
+      plain bridge with a default route that no runner ever joins, so it is the
+      only path off the host a scoped runner can use. The proxy is not
+      privileged (no capabilities, no devices, no published port, read-only
+      root filesystem, two read-only mounts: the scope file and the platform
+      package) and runs from `haibox/core`, which has Python and nothing else.
+      The matcher it uses is the platform's own (`haibox.matching`, free of the
+      platform's data model), so the proxy enforces exactly the rules the CLI
+      shows; a test asserts the two agree on every decision.
+      `engagement init --network scoped --egress-proxy` records the choice, and
+      the CLI creates and starts the proxy before the runner and removes it
+      with the engagement.
+      *Evidence (real Docker endpoint, `haibox` context):* an authorised
+      private target was reachable through the proxy, a hostname for that
+      target was refused until the scope named its address explicitly, a
+      destination the scope did not name was refused with `403`, the Docker
+      host gateway and the loopback were refused, and a client that ignored
+      the proxy variables had no egress at all. A second test tightened the
+      scope, restarted the proxy, and verified that an established tunnel was
+      dropped and the removed target refused afterwards
+      (`tests/integration/test_egress_proxy.py`).
+      *Hardened (2026-11-18):* every resolved address is validated and the
+      connection is pinned to a validated numeric address (DNS rebinding), a
+      resolved private/reserved address needs an explicit scope entry, the
+      egress-segment gateway is refused even when scoped, request heads are
+      bounded, and `haibox scope edit` restarts the proxy so a tightened
+      scope cannot stay unenforced.
+      **Still open:** the end-to-end scoped engagement — the proxy and a real
+      runner together — could not be exercised here, because creating a scoped
+      runner applies the host nftables policy, which needs root.
+- [~] add negative integration tests proving a runner cannot bypass scope even
       when a tool ignores the scope file.
+      *Added (2026-11-17):* `tests/integration/test_scope_enforcement.py` loads
+      the generated scoped ruleset into a **real kernel** in a private
+      user/network namespace (`unshare -rn nft -f`) and verifies the read-back
+      against the policy that produced it — that runs here and passes. The
+      Docker-level negatives (a runner that ignores the scope file cannot reach
+      an unauthorised address; the runner has no default route) are written and
+      **skip on a host that cannot apply nftables**, because the policy loads
+      only as root. They have not run against a real Docker endpoint yet, and
+      Docker's own `FORWARD`/`MASQUERADE` rules are still not proven unable to
+      accept what the engagement table drops.
+      *Added (2026-11-18):* the egress path has its own Docker-level negatives,
+      and they **do** run against a real endpoint: a client on the internal
+      engagement network reached an unauthorised address only through the proxy,
+      which refused it; the loopback was refused; and a client that ignored the
+      proxy variables had no route at all
+      (`tests/integration/test_egress_proxy.py`).
+- [x] create a separate `haibox-vault` identity for secrets and audit (ADR-0002,
+      ADR-0013);
+      *Implemented:* the identity is a numeric uid/gid, because HAIBOX does not
+      manage host accounts and creating one needs root. `haibox vault
+      status|init|migrate` provisions it, reports what is missing, and moves the
+      legacy secrets and audit chains into the vault after a byte-for-byte
+      verification. With the identity configured the store and the chains live
+      outside the engagement directory, and every read and write checks the
+      ownership and the mode; a mis-provisioned vault fails closed.
+- [x] add an append-only off-VM audit/evidence sink;
+      *Implemented:* `sink.path` points at another host or volume. Audit entries
+      are appended to the sink copy of the chain, evidence artifacts are copied
+      read-only, an existing entry is never overwritten, and a failed copy
+      fails the command that triggered it. The sink copy is the same hash
+      chain, so it verifies on its own.
+      *Recovery (2026-11-18):* every append is checked against the sink tail, so
+      a sink that missed an entry refuses later writes instead of growing a
+      broken chain; duplicate delivery is idempotent; `haibox audit
+      sink-status` reports per-chain sync state and `haibox audit
+      sink-reconcile` appends only the missing suffix, refusing a divergent,
+      ahead, or corrupt sink. A torn trailing line is reported, never ignored.
+      Engagement destruction now goes through the same vault- and sink-aware
+      writer for both chains.
+- [ ] add workspace disk quotas (XFS project quotas or Docker storage-opt).
+      **Not implemented — release blocker.** The workspace is an independently
+      bind-mounted host directory, so Docker's `--storage-opt size=` (which
+      bounds the writable layer) does not bound it, and the runner's root
+      filesystem is read-only besides. A start-time size check is not
+      enforcement either: the runner can write after the check. A requested
+      `--workspace-quota` is refused with an explicit error, and no
+      `--storage-opt` is emitted. The acceptable implementation is a filesystem
+      project quota (XFS/ext4 on a dedicated volume) or a per-engagement
+      filesystem, both of which need root and a host provisioning step, so they
+      belong in a separately reviewed change. Until then a runner can fill the
+      host disk up to the host's free space.
       These need a root-capable Docker host: the policy loads only as root, and
-      every recorded result so far comes from a private user/network namespace
-      (`unshare`) or from a scripted runner, not from Docker. The same tests must
-      also prove Docker's own `FORWARD`/`MASQUERADE` rules cannot accept traffic
-      that `inet haibox-<id>` drops.
 - [x] bind the scope lifecycle to the audit chain (ADR-0013);
       *Delivered 2026-11-17:* the scope carries `authorized_by`,
-      `authorization_ref`, `not_before`, `expires`, and `created_at`; its hash
       is frozen into the engagement snapshot and recorded in the hash-chained
-      audit log; every runner-starting path refuses a drifted, unbound, or
       expired scope. `scope binding` reports the state and `scope bind` is the
       explicit re-attestation path. Unit-tested; not exercised on a real
-      Docker endpoint.
 - [x] record every executed command in a hash-chained log (ADR-0013);
       *Delivered 2026-11-17:* `commands.jsonl` holds the redacted argv, action
-      class, scope decision, exit code, and duration; each entry is referenced
       by hash from the audit chain, and `audit verify --engagement` checks both
       chains and every link.
 - [x] declare an action class per command, with `exploit` gated (ADR-0013);
@@ -216,15 +295,10 @@ hardens trusted storage.
       files, and a tool's own resolution are out of reach); `--check-only`
       evaluates the gate, `--skip-scope-check` is an audited opt-out. The
       network layer remains the enforcement layer.
-- [ ] create a separate `haibox-vault` identity for secrets and audit (ADR-0002);
-- [ ] add an append-only off-VM audit/evidence sink;
 - [x] measure workspace usage and prune evidence with an audit trail;
       *Delivered 2026-11-17:* `engagement usage` measures each area and can fail
       over a limit; `evidence prune` is a dry run unless `--apply`, and every
       deletion is audited with id, hash, and size.
-- [ ] enforce workspace disk quotas (XFS project quotas or Docker storage-opt).
-      Measurement exists; enforcement needs a filesystem-level mechanism that
-      this project does not configure on the host.
 
 **Exit criteria:** the threat-model checklist passes with enforcement enabled;
 a runner cannot reach an out-of-scope address even when the tool ignores the
@@ -278,10 +352,11 @@ scope file.
 - [x] backup and restore runbook for host-side state
       ([backup-restore](runbooks/backup-restore.md)), including the pre- and
       post-restore verification steps.
-- [ ] migrate secrets and audit ownership to the `haibox-vault` identity;
-      blocked on the M2 vault item. Encryption is *not* part of this: ADR-0002
-      keeps the store plaintext, so "key rotation" means ownership and
-      permission migration, not re-keying.
+- [x] migrate secrets and audit ownership to the `haibox-vault` identity;
+      *Implemented (M2, ADR-0016):* `haibox vault migrate` copies and verifies
+      each file byte for byte before removing the legacy copy. Encryption is
+      *not* part of this: ADR-0002 keeps the store plaintext, so "key rotation"
+      means ownership and permission migration, not re-keying.
 
 **Status (2026-11-17):** six of seven items are delivered with unit coverage and
 the check gate passes. The exit criterion has now been exercised end to end on

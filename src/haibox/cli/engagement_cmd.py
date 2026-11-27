@@ -22,6 +22,8 @@ from haibox.errors import EngagementError, ValidationError
 from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
 from haibox.retention import gib, usage
+from haibox.runtime.egress_lifecycle import stop_egress_proxy
+from haibox.runtime.egress_spec import EgressProxySpec
 from haibox.scope import validate_scope
 from haibox.utils.time import parse_timestamp
 
@@ -120,6 +122,11 @@ def engagement_init(
     health_cmd: str | None = typer.Option(
         None, "--health-cmd", help="In-container health command, run with /bin/sh -c."
     ),
+    workspace_quota: str | None = typer.Option(
+        None,
+        "--workspace-quota",
+        help="Workspace disk quota, e.g. 2g (needs a storage driver with quota support).",
+    ),
     health_interval: str = typer.Option("30s", "--health-interval", help="Probe interval."),
     health_timeout: str = typer.Option("5s", "--health-timeout", help="Probe timeout."),
     health_retries: int = typer.Option(3, "--health-retries", help="Failures before unhealthy."),
@@ -128,6 +135,22 @@ def engagement_init(
     ),
     allow_empty_scope: bool = typer.Option(
         False, "--allow-empty-scope", help="Create an engagement that denies all targets."
+    ),
+    egress_proxy: bool = typer.Option(
+        False,
+        "--egress-proxy",
+        help=(
+            "Route the runner's outbound traffic through the scope-enforcing "
+            "egress proxy (needs a 'scoped' profile)."
+        ),
+    ),
+    egress_port: int = typer.Option(
+        3129, "--egress-port", help="Port the egress proxy listens on."
+    ),
+    network: str | None = typer.Option(
+        None,
+        "--network",
+        help="Override the profile network mode: isolated, scoped, or none.",
     ),
     no_current: bool = typer.Option(False, "--no-current", help="Do not set as current."),
 ) -> None:
@@ -152,7 +175,7 @@ def engagement_init(
             )
         except PydanticValidationError as exc:
             raise ValidationError(f"invalid healthcheck: {exc}") from exc
-    manager = EngagementManager(obj.paths)
+    manager = obj.engagements()
     profile_name = profile or obj.config.defaults.profile
     not_before_at = _parse_time(not_before, "--not-before")
     expires_at = _parse_time(expires, "--expires")
@@ -170,6 +193,10 @@ def engagement_init(
             gid=gid,
             notes=notes,
             healthcheck=healthcheck,
+            workspace_quota=workspace_quota,
+            egress_proxy=egress_proxy,
+            egress_port=egress_port,
+            network_mode=network,
             authorized_by=authorized_by,
             authorization_ref=authorization_ref,
             not_before=not_before_at,
@@ -345,12 +372,38 @@ def engagement_archive(
     ctx: typer.Context,
     engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
 ) -> None:
-    """Archive an engagement without deleting its data."""
+    """Archive an engagement without deleting its data.
+
+    Archiving is a revocation: the runner and the egress proxy are stopped so
+    an archived engagement cannot keep scanning, and the scope change cannot
+    keep a proxied connection open.
+    """
 
     obj = get_context(ctx)
-    engagement = EngagementManager(obj.paths).resolve(engagement_id)
-    EngagementManager(obj.paths).archive(engagement.id)
-    console.print(f"Archived engagement [bold]{engagement.id}[/bold]")
+    manager = obj.engagements()
+    engagement = manager.resolve(engagement_id)
+    runtime = obj.get_runtime()
+    proxy = stop_egress_proxy(engagement, obj.paths, runtime)
+    if proxy is not None:
+        obj.audit(
+            "egress_proxy.stopped",
+            engagement=engagement.id,
+            data={"name": proxy.name, "reason": "engagement archived"},
+        )
+    # Read the name from the engagement record rather than building a full
+    # container shape: archiving must work even when the recorded shape can no
+    # longer be constructed (for example a legacy workspace-quota request).
+    name = engagement.runtime.container_name
+    info = runtime.inspect_container_optional(name)
+    if info is not None and info.running:
+        runtime.stop_container(name)
+        obj.audit(
+            "container.stopped",
+            engagement=engagement.id,
+            data={"name": name, "reason": "engagement archived"},
+        )
+    manager.archive(engagement.id)
+    console.print(f"Archived engagement [bold]{escape(engagement.id)}[/bold]")
 
 
 @engagement_app.command("destroy")
@@ -365,7 +418,7 @@ def engagement_destroy(
     """Delete an engagement and its local data."""
 
     obj = get_context(ctx)
-    manager = EngagementManager(obj.paths)
+    manager = obj.engagements()
     engagement = manager.resolve(engagement_id)
     if not yes:
         typer.confirm(
@@ -388,6 +441,24 @@ def engagement_destroy(
             engagement=engagement.id,
             data={"name": container_name},
         )
+    if engagement.runtime.egress_proxy:
+        # The proxy and its segment carry a default route off the host, so
+        # they are removed with the engagement rather than left behind.
+        proxy = EgressProxySpec.from_engagement(engagement, obj.paths)
+        if runtime.inspect_container_optional(proxy.name) is not None:
+            runtime.remove_container(proxy.name, force=True)
+            obj.audit(
+                "egress_proxy.removed",
+                engagement=engagement.id,
+                data={"name": proxy.name},
+            )
+        if runtime.network_exists(proxy.egress_network):
+            runtime.egress_network_remove(proxy.egress_network, engagement.id)
+            obj.audit(
+                "network.removed",
+                engagement=engagement.id,
+                data={"name": proxy.egress_network},
+            )
     if network_name != "none" and runtime.network_exists(network_name):
         if not force:
             raise EngagementError(
@@ -477,12 +548,8 @@ def engagement_import(
     as_id: str | None = typer.Option(
         None, "--as", help="Restore under this engagement id instead of the archived one."
     ),
-    force: bool = typer.Option(
-        False, "--force", help="Replace an engagement that already exists."
-    ),
-    check: bool = typer.Option(
-        False, "--check", help="Verify the archive without restoring it."
-    ),
+    force: bool = typer.Option(False, "--force", help="Replace an engagement that already exists."),
+    check: bool = typer.Option(False, "--check", help="Verify the archive without restoring it."),
 ) -> None:
     """Verify an archive and restore it, without touching the container runtime."""
 
@@ -510,7 +577,7 @@ def engagement_import(
             console.print("[haibox.warn]contains plaintext secrets[/haibox.warn]")
         return
 
-    report = import_engagement(obj.paths, archive, as_id=as_id, force=force)
+    report = import_engagement(obj.paths, archive, as_id=as_id, force=force, sink=obj.sink)
     console.print(f"Restored engagement [bold]{escape(report.engagement_id)}[/bold]")
     console.print(f"  files: {report.files}")
     console.print(

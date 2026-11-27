@@ -207,6 +207,21 @@ scans are recorded. See [`image-catalog.md`](image-catalog.md).
   Sources that are symlinks (or contain symlinked components) are rejected.
   Copying uses a temporary file and `os.replace`, so the stored hash describes
   the stored bytes.
+- **Secrets** (`secrets.py`): a mode-0600 JSON file. Plaintext at rest.
+  Without a vault identity the file is owned by the operator account and the
+  MVP does not claim protection against a compromised operator account. With a
+  configured vault identity the store lives in the vault and is owned by that
+  identity (ADR-0016).
+- **Vault** (`vault.py`): the `haibox-vault` identity that owns the secret
+  stores and the audit chains. The identity is a numeric uid/gid, not a system
+  account: HAIBOX does not manage host users. When it is configured, the
+  secret store and the audit chains move out of the engagement directory, and
+  every read and write checks that the identity owns them and that nothing is
+  reachable by group or other. A mis-provisioned vault fails closed.
+- **Off-VM sink** (`sink.py`): an append-only copy of the audit chains and the
+  evidence artifacts on another host or volume. Audit entries are appended,
+  evidence is copied read-only, an existing entry is never overwritten, and a
+  failed copy fails the command that triggered it (ADR-0016).
 - **Secrets** (`secrets.py`): a mode-0600 JSON file. Plaintext at rest; the
   MVP relies on host filesystem permissions and does not claim protection
   against a compromised operator account.
@@ -365,22 +380,52 @@ While the runtime exists, these invariants hold:
   parsed and verified per chain before a scoped runner is created, and a
   non-internal or host-gateway scoped network is refused. A scope with a host
   name is refused at creation time. Its limits, recorded in the ADR and in
-  `docs/verification-status.md`: **no external egress at all** (strictly more
-  restrictive than the scope file, never less), no policy gateway container (a
-  container cannot be the Docker IPAM gateway), no negative integration test
-  against a real Docker endpoint yet, and Docker's own `FORWARD`/`MASQUERADE`
+  `docs/verification-status.md`: no policy gateway container (a container
+  cannot be the Docker IPAM gateway), and Docker's own `FORWARD`/`MASQUERADE`
   rules for the same bridge are not yet proven unable to accept what the
   engagement table drops.
+
+  The scoped profile now has a controlled egress path (ADR-0016): a
+  scope-enforcing proxy in its own container. The proxy joins the internal
+  engagement network and, second, an *egress segment* — a plain bridge with a
+  default route that no runner joins. The runner keeps no route, gains
+  `HTTP_PROXY`/`HTTPS_PROXY` with an empty `NO_PROXY`, and every destination
+  the scope does not authorise is refused by the proxy before a socket is
+  opened; the loopback, link-local, and metadata ranges are refused whatever
+  the scope says. A hostname is resolved once, every resolved address is
+  validated, and the proxy connects to a validated numeric address, so DNS
+  rebinding cannot move the connection out of the decision; a resolved private
+  or reserved address needs an explicit scope entry, and the Docker host
+  gateway of the egress segment is refused even when the scope names it. The
+  proxy is not privileged and runs from `haibox/core` with the platform's own
+  matcher, so it enforces the same rules the CLI shows. A scope edit restarts
+  the running proxy (the scope file is a single-file bind mount that a scope
+  edit replaces atomically, so a running container would otherwise keep the
+  old policy), which drops existing proxied connections, and rewrites the
+  engagement's nftables allowlist (a policy that cannot be rewritten stops the
+  runner); archiving or
+  destroying an engagement stops the proxy and the runner. The limits: the
+  egress path depends on the runner's tools honouring the proxy variables (a
+  tool that ignores them gets no egress, by design), and the end-to-end scoped
+  engagement has not been exercised on a real endpoint because creating a
+  scoped runner applies the host nftables policy, which needs root.
 - **Docker is root-equivalent.** The operator in the `docker` group can control
   the daemon. On Fedora the host is therefore inside the trust boundary. The
   optional VM or a dedicated server is the mitigation for hostile targets.
-- **Secrets are plaintext** and share the operator identity.
-- **Audit is tamper-evident, not tamper-proof.**
+- **Secrets are plaintext.** A configured vault identity separates them from
+  the operator account (ADR-0016), but the bytes are still cleartext.
+- **Audit is tamper-evident, not tamper-proof.** The off-VM sink makes a
+  rewrite of the local chain detectable, not impossible.
 - **No image signing or SBOM.** Build pins and labels exist; provenance does
   not.
-- **No disk quota** on the workspace: `engagement usage` measures the footprint
-  and can fail a check over a limit, but a real quota needs XFS project quotas
-  or Docker storage options, which this project does not configure on the host.
+- **The workspace quota is not enforced.** The workspace is an independently
+  bind-mounted host directory, so Docker's `--storage-opt size=` (which bounds
+  the writable layer) does not bound it, and a start-time size check is
+  bypassed by writing after the check. A requested `--workspace-quota` is
+  therefore refused instead of being silently downgraded to an advisory
+  check; strict enforcement (a filesystem project quota on a dedicated volume)
+  is an open release blocker. `haibox container stats` still reports workspace
+  usage for visibility.
 - **No AI broker.** It remains deferred until a restricted broker exists.
 - **VPN routing is not implemented.** Host-only profile storage and a separate
   gateway lifecycle exist, but the gateway image is not built and runner

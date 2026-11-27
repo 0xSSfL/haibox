@@ -28,13 +28,20 @@ The unit suite, lint, and type checks pass on Fedora. Docker workloads are
 being validated. The following gaps are known and must not be described as
 solved:
 
-- scope is **not** enforced at the network layer; the matcher is advisory;
+- under the default `isolated` profile, scope is **not** enforced at the
+  network layer; the matcher is advisory. The opt-in `scoped` profile loads a
+  per-engagement nftables policy that mirrors the matcher, but it has only been
+  loaded in a real kernel and probed at packet level, not yet proven against a
+  real Docker endpoint (ADR-0012);
 - the default network profile blocks host services, the host LAN, public
   internet, and external DNS, but it does not restrict which authorized lab
   targets on the engagement bridge a tool may contact;
-- secrets are plaintext and share the operator identity;
+- a `scoped` engagement reaches authorised external targets only through the
+  opt-in egress proxy, which is verified against a real Docker endpoint but not
+  yet exercised end-to-end with a real runner behind it;
+- secrets are plaintext and share the operator identity unless a separate
+  vault identity is configured with `haibox vault init`;
 - audit and evidence are tamper-evident, not tamper-proof;
-- no separate trusted identity for secrets and audit exists yet;
 - no image signing, SBOM, or reproducible-build proof exists;
 - no workspace disk quota exists;
 - VPN profile storage is in progress; transparent routing and the kill switch

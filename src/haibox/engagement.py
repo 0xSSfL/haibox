@@ -11,7 +11,7 @@ import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from pydantic import ValidationError as PydanticValidationError
@@ -21,6 +21,7 @@ from haibox.errors import EngagementError, ScopeError
 from haibox.models import (
     Engagement,
     Healthcheck,
+    NetworkMode,
     Profile,
     ResourceLimits,
     RuntimeSettings,
@@ -35,7 +36,9 @@ from haibox.scope import (
     scope_hash_matches,
     scope_to_json,
 )
+from haibox.sink import Sink
 from haibox.utils.time import utc_now
+from haibox.vault import Vault
 
 
 def profile_hash(profile: Profile) -> str:
@@ -68,8 +71,24 @@ def _atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
 
 
 class EngagementManager:
-    def __init__(self, paths: Paths) -> None:
+    """The engagement lifecycle.
+
+    The vault and the sink are optional: without them the audit chain stays
+    where it always was.  With them, every lifecycle event is written
+    through the same chain writer the CLI uses, so the event also reaches
+    the off-VM sink and a failed sink copy fails the command.
+    """
+
+    def __init__(
+        self,
+        paths: Paths,
+        *,
+        vault: Vault | None = None,
+        sink: Sink | None = None,
+    ) -> None:
         self.paths = paths
+        self.vault = vault
+        self.sink = sink
 
     # ------------------------------------------------------------------ create
     def create(
@@ -88,6 +107,10 @@ class EngagementManager:
         vpn_provider: str = "local",
         notes: str = "",
         healthcheck: Healthcheck | None = None,
+        workspace_quota: str | None = None,
+        egress_proxy: bool = False,
+        egress_port: int = 3129,
+        network_mode: str | None = None,
         authorized_by: str = "",
         authorization_ref: str = "",
         not_before: datetime | None = None,
@@ -97,9 +120,7 @@ class EngagementManager:
         self.paths.ensure()
         profile = load_profile(profile_name or "web-security", self.paths)
         if profile.status == "planned":
-            raise EngagementError(
-                f"profile {profile.name!r} is planned but not implemented yet"
-            )
+            raise EngagementError(f"profile {profile.name!r} is planned but not implemented yet")
         root = self.paths.engagement_dir(engagement_id)
         if root.exists():
             raise EngagementError(f"engagement already exists: {engagement_id}")
@@ -108,13 +129,34 @@ class EngagementManager:
             cpus=profile.resources.cpus if cpus is None else cpus,
             memory=profile.resources.memory if memory is None else memory,
             pids_limit=profile.resources.pids_limit if pids_limit is None else pids_limit,
+            workspace_quota=(
+                profile.resources.workspace_quota if workspace_quota is None else workspace_quota
+            ),
         )
         runtime_uid = os.getuid() if uid is None else uid
         runtime_gid = os.getgid() if gid is None else gid
-        network_name = (
-            "none" if profile.network == "none" else f"haibox-{engagement_id}-net"
-        )
+        if resources.workspace_quota:
+            # Refuse the request up front instead of recording a limit that
+            # nothing enforces.  See docs/roadmap.md (M2 open item).
+            raise EngagementError(
+                "a strict workspace quota is not enforced by this build: the workspace "
+                "is a bind mount, so neither the Docker writable-layer quota nor a "
+                "start-time size check bounds it during execution.  Remove "
+                "--workspace-quota; strict enforcement is tracked as a release blocker "
+                "in docs/roadmap.md"
+            )
+        # The profile decides the network shape unless the operator overrides
+        # it explicitly.  The snapshot records the choice, so a later config
+        # change never widens an existing engagement.
+        if network_mode is not None and network_mode not in ("isolated", "scoped", "none"):
+            raise EngagementError(f"unsupported network mode: {network_mode!r}")
+        mode: NetworkMode = cast(NetworkMode, network_mode or profile.network)
+        network_name = "none" if mode == "none" else f"haibox-{engagement_id}-net"
         environment = dict(profile.environment)
+        if egress_proxy and mode != "scoped":
+            raise EngagementError(
+                f"the egress proxy needs the 'scoped' network; the engagement uses {mode!r}"
+            )
         environment.update(
             {
                 "HOME": "/workspace/.home",
@@ -126,6 +168,21 @@ class EngagementManager:
                 "HAIBOX_SCOPE_FILE": "/etc/haibox/scope.json",
             }
         )
+        if egress_proxy:
+            # The runner has no route of its own: every request it makes has
+            # to go through the proxy, which enforces the scope.
+            environment.update(
+                {
+                    "HTTP_PROXY": f"http://haibox-egress-{engagement_id}:{egress_port}",
+                    "HTTPS_PROXY": f"http://haibox-egress-{engagement_id}:{egress_port}",
+                    "http_proxy": f"http://haibox-egress-{engagement_id}:{egress_port}",
+                    "https_proxy": f"http://haibox-egress-{engagement_id}:{egress_port}",
+                    "NO_PROXY": "",
+                    "no_proxy": "",
+                    "ALL_PROXY": "",
+                    "all_proxy": "",
+                }
+            )
         now = utc_now()
         base_scope = scope or Scope()
         # Freeze the lifecycle once, at creation.  Everything the audit chain
@@ -162,10 +219,13 @@ class EngagementManager:
                 pids_limit=resources.pids_limit,
                 uid=runtime_uid,
                 gid=runtime_gid,
-                network_mode=profile.network,
+                network_mode=mode,
                 capabilities=profile.capabilities,
                 environment=environment,
                 healthcheck=healthcheck if healthcheck is not None else profile.healthcheck,
+                workspace_quota=resources.workspace_quota,
+                egress_proxy=egress_proxy,
+                egress_port=egress_port,
             ),
             vpn_provider=vpn_provider,
             notes=notes,
@@ -226,9 +286,7 @@ class EngagementManager:
         )
         _atomic_write(
             self.paths.engagement_file(engagement.id),
-            yaml.safe_dump(
-                engagement.model_dump(mode="json"), sort_keys=False, allow_unicode=True
-            ),
+            yaml.safe_dump(engagement.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
             0o600,
         )
 
@@ -403,9 +461,7 @@ class EngagementManager:
             engagement.updated_at = utc_now()
         _atomic_write(
             self.paths.engagement_file(engagement.id),
-            yaml.safe_dump(
-                engagement.model_dump(mode="json"), sort_keys=False, allow_unicode=True
-            ),
+            yaml.safe_dump(engagement.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
             0o600,
         )
 
@@ -452,19 +508,32 @@ class EngagementManager:
                 "engagement is active; archive it first or pass --force to destroy it"
             )
         root = self.paths.engagement_dir(engagement_id)
-        AuditLog(self.paths.logs_dir / "audit.jsonl").append(
+        # The destruction record goes through the same vault- and sink-aware
+        # writer every other lifecycle event uses.  It is written *before* the
+        # directory is removed: a failed sink copy raises, so an engagement is
+        # never deleted without the authoritative chains recording it.
+        self._audit(
+            engagement_id,
             "engagement.destroyed",
-            engagement=engagement_id,
-            data={"name": engagement.name, "forced": force},
+            {"name": engagement.name, "forced": force},
         )
         shutil.rmtree(root)
         self.clear_current(engagement_id)
 
     # ------------------------------------------------------------------- audit
+    def _platform_log(self) -> AuditLog:
+        return AuditLog(
+            self.paths.platform_audit_file(),
+            vault=self.vault,
+            sink=self.sink,
+            chain="platform",
+        )
+
     def _audit(self, engagement_id: str, event: str, data: dict[str, Any]) -> None:
-        AuditLog(self.paths.engagement_audit_file(engagement_id)).append(
-            event, engagement=engagement_id, data=data
-        )
-        AuditLog(self.paths.logs_dir / "audit.jsonl").append(
-            event, engagement=engagement_id, data=data
-        )
+        AuditLog(
+            self.paths.engagement_audit_file(engagement_id),
+            vault=self.vault,
+            sink=self.sink,
+            chain=engagement_id,
+        ).append(event, engagement=engagement_id, data=data)
+        self._platform_log().append(event, engagement=engagement_id, data=data)

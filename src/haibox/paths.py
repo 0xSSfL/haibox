@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from haibox.errors import EngagementError, VpnError
@@ -46,6 +46,24 @@ def validate_vpn_name(value: str) -> str:
 
 
 @dataclass(frozen=True)
+class VaultPaths:
+    """The location and owner of the `haibox-vault` storage.
+
+    A uid and gid of 0 means the vault is not configured: the operator
+    account keeps ownership of the secrets and the audit chains.
+    """
+
+    root: Path
+    uid: int = 0
+    gid: int = 0
+    name: str = "haibox-vault"
+
+    @property
+    def enabled(self) -> bool:
+        return self.uid != 0 and self.gid != 0
+
+
+@dataclass(frozen=True)
 class Paths:
     """Resolved XDG-style paths.
 
@@ -55,6 +73,7 @@ class Paths:
 
     data_dir: Path
     config_dir: Path
+    vault: VaultPaths | None = None
 
     @classmethod
     def resolve(
@@ -100,6 +119,18 @@ class Paths:
     def vpn_dir(self) -> Path:
         return self.data_dir / "vpn"
 
+    @property
+    def vault_dir(self) -> Path:
+        """The default root of the `haibox-vault` storage.
+
+        The vault holds the secret stores and the audit chains.  It lives
+        outside the engagement directories so that the workspace, the scope
+        file, and the evidence of an engagement stay accessible to the runner
+        identity while the secrets and the audit chain do not.
+        """
+
+        return self.config_dir / "vault"
+
     def vpn_profile_dir(self, name: str) -> Path:
         return self.vpn_dir / validate_vpn_name(name)
 
@@ -125,13 +156,27 @@ class Paths:
         return self.engagement_dir(engagement_id) / "reports"
 
     def secrets_file(self, engagement_id: str) -> Path:
+        if self.vault is not None and self.vault.enabled:
+            return self.vault.root / "secrets" / f"{engagement_id}.json"
         return self.engagement_dir(engagement_id) / "secrets.json"
 
     def scope_file(self, engagement_id: str) -> Path:
         return self.engagement_dir(engagement_id) / "scope.json"
 
     def engagement_audit_file(self, engagement_id: str) -> Path:
+        if self.vault is not None and self.vault.enabled:
+            return self.vault.root / "audit" / f"{engagement_id}.jsonl"
         return self.engagement_dir(engagement_id) / "audit.jsonl"
+
+    def platform_audit_file(self) -> Path:
+        if self.vault is not None and self.vault.enabled:
+            return self.vault.root / "audit" / "platform.jsonl"
+        return self.logs_dir / "audit.jsonl"
+
+    def with_vault(self, vault: VaultPaths | None) -> Paths:
+        """Return the same paths with the vault storage configured."""
+
+        return replace(self, vault=vault)
 
     def commands_file(self, engagement_id: str) -> Path:
         return self.engagement_dir(engagement_id) / "commands.jsonl"

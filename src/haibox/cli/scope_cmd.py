@@ -7,6 +7,7 @@ but does not compile fails closed later and silently denies every target.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -21,8 +22,9 @@ from rich.table import Table
 from haibox.cli import ui
 from haibox.cli.context import AppContext, get_context
 from haibox.engagement import EngagementManager
-from haibox.errors import ScopeError
-from haibox.models import Scope
+from haibox.errors import ContainerError, ScopeError
+from haibox.models import Engagement, Scope
+from haibox.runtime.egress_lifecycle import refresh_egress_proxy
 from haibox.scope import (
     ScopeDiff,
     ScopeMatcher,
@@ -64,6 +66,47 @@ def _read_scope_text(path: str) -> str:
 
 def _read_scope_file(path: str) -> Scope:
     return _parse_scope(_read_scope_text(path), path)
+
+
+def _refresh_scoped_policy(obj: AppContext, engagement: Engagement, scope: Scope) -> str | None:
+    """Rewrite the engagement's nftables allowlist so it matches the new scope.
+
+    The table is compiled from the scope once, when the runner is created, and
+    the proxy restart does not touch it.  Without this, tightening the scope
+    would leave the network layer wider than the matcher for the lifetime of
+    the bridge.  A policy that cannot be rewritten is fail-closed: the runner
+    is stopped, because the old (wider) table is still in force.
+    """
+
+    if engagement.runtime.network_mode != "scoped":
+        return None
+    runtime = obj.get_runtime()
+    name = engagement.runtime.container_name
+    if runtime.inspect_container_optional(name) is None:
+        return None
+    net_info = runtime.network_inspect(engagement.runtime.network_name)
+    bridge = net_info.bridge_interface
+    if bridge is None:
+        raise ContainerError(
+            f"network {engagement.runtime.network_name!r} does not expose a bridge; "
+            "the scope change cannot be applied to the network layer"
+        )
+    try:
+        runtime.apply_policy(scope, bridge, engagement.id)
+        runtime.verify_policy(scope, bridge, engagement.id)
+    except Exception as exc:
+        stopped = False
+        with contextlib.suppress(Exception):
+            runtime.stop_container(name)
+            stopped = True
+        with contextlib.suppress(Exception):
+            obj.audit(
+                "scope.policy_reload_failed",
+                engagement=engagement.id,
+                data={"bridge": bridge, "runner_stopped": stopped, "error": str(exc)},
+            )
+        raise
+    return bridge
 
 
 def _report_validation(result, *, as_json: bool, subject: str) -> None:
@@ -152,9 +195,7 @@ def scope_check(
     ctx: typer.Context,
     target: str = typer.Argument(..., help="Host, URL, IP, or CIDR member to check."),
     port: int | None = typer.Option(None, "--port", "-p", help="Target port."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """Evaluate a target against the engagement scope."""
 
@@ -326,9 +367,7 @@ def scope_bind(
 def scope_diff(
     ctx: typer.Context,
     file: str = typer.Argument(..., help="Proposed scope file to compare against."),
-    engagement_id: str | None = typer.Option(
-        None, "--engagement", help="Engagement identifier."
-    ),
+    engagement_id: str | None = typer.Option(None, "--engagement", help="Engagement identifier."),
 ) -> None:
     """Compare the engagement scope with a proposed scope file.
 
@@ -392,7 +431,7 @@ def scope_edit(
     """Edit the scope, validate it, and freeze the new snapshot."""
 
     obj = get_context(ctx)
-    manager = EngagementManager(obj.paths)
+    manager = obj.engagements()
     resolved = _engagement_id(obj, engagement_id)
     current = manager.scope(resolved)
 
@@ -432,5 +471,25 @@ def scope_edit(
             "at": iso_now(),
         },
     )
+    # The proxy reads the scope file once, at start.  The scope file was just
+    # replaced atomically, but the running container still holds the old inode
+    # (and its connections), so it must be restarted to enforce the new scope.
+    engagement = manager.load(resolved)
+    bridge = _refresh_scoped_policy(obj, engagement, validation.normalised)
+    if bridge is not None:
+        obj.audit(
+            "scope.policy_reloaded",
+            engagement=resolved,
+            data={"bridge": bridge, "at": iso_now()},
+        )
+    refreshed = refresh_egress_proxy(engagement, obj.paths, obj.get_runtime())
+    if refreshed is not None:
+        obj.audit(
+            "egress_proxy.reloaded",
+            engagement=resolved,
+            data={"name": refreshed.name, "reason": "scope changed"},
+        )
+        console.print(
+            f"Egress proxy [bold]{escape(refreshed.name)}[/bold] restarted with the new scope"
+        )
     console.print(f"Scope frozen for [bold]{resolved}[/bold]")
-

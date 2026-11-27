@@ -21,6 +21,7 @@ from haibox.models import Engagement, Scope
 from haibox.paths import Paths
 from haibox.scope import scope_to_json
 from haibox.utils.time import iso_now, parse_timestamp
+from haibox.vault import Vault
 
 FORMATS = ("md", "pdf")
 TIMELINE_LIMIT = 200
@@ -292,7 +293,14 @@ def render_markdown(paths: Paths, engagement_id: str) -> str:
 
     evidence_store = EvidenceStore(paths.evidence_dir(engagement_id))
     evidence = evidence_store.list()
-    audit = AuditLog(paths.engagement_audit_file(engagement_id))
+    # The vault ownership/mode check applies to a read as well as a write, so a
+    # mis-provisioned vault fails this report closed instead of reading a chain
+    # the platform would refuse to append to.
+    audit = AuditLog(
+        paths.engagement_audit_file(engagement_id),
+        vault=Vault(paths),
+        chain=engagement_id,
+    )
     command_log = CommandLog(paths.commands_file(engagement_id))
     try:
         commands = command_log.read()

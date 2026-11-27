@@ -12,6 +12,7 @@ the manifest records the choice.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -29,7 +30,9 @@ from haibox.audit import AuditLog
 from haibox.errors import ArchiveError, EngagementError, ScopeError
 from haibox.paths import Paths, validate_engagement_id
 from haibox.scope import Scope, compute_scope_hash, load_scope, validate_scope
+from haibox.sink import Sink
 from haibox.utils.time import iso_now
+from haibox.vault import Vault
 from haibox.version import __version__
 
 ARCHIVE_API_VERSION = "haibox-archive/v1"
@@ -167,7 +170,8 @@ def export_engagement(
     name = str(raw.get("name", engagement_id))
     status = str(raw.get("status", "active"))
 
-    log = AuditLog(paths.engagement_audit_file(engagement_id))
+    audit_path = paths.engagement_audit_file(engagement_id)
+    log = AuditLog(audit_path, vault=Vault(paths), chain=engagement_id)
     verification = log.verify() if log.read() else None
     audit_entries = verification.entries if verification else 0
     audit_last_hash = verification.last_hash if verification else "0" * 64
@@ -175,6 +179,16 @@ def export_engagement(
     members = _collect(root, include_secrets=include_secrets)
     if not any(name == "engagement.yaml" for name, _ in members):
         raise ArchiveError("engagement file is not readable")
+    # A vault-backed engagement stores its canonical audit chain outside the
+    # engagement directory. Include it explicitly so the archive is
+    # self-contained and verifiable.
+    if (
+        "audit.jsonl" not in {name for name, _ in members}
+        and audit_path.is_file()
+        and not audit_path.is_symlink()
+    ):
+        members.append(("audit.jsonl", audit_path))
+        members.sort(key=lambda item: item[0])
 
     manifest: dict[str, Any] = {
         "api_version": ARCHIVE_API_VERSION,
@@ -198,9 +212,10 @@ def export_engagement(
     fd, temp_name = tempfile.mkstemp(prefix=".archive-", suffix=".tar.gz", dir=target.parent)
     temp = Path(temp_name)
     try:
-        with os.fdopen(fd, "wb") as handle, tarfile.open(
-            fileobj=handle, mode="w:gz", format=tarfile.PAX_FORMAT
-        ) as tar:
+        with (
+            os.fdopen(fd, "wb") as handle,
+            tarfile.open(fileobj=handle, mode="w:gz", format=tarfile.PAX_FORMAT) as tar,
+        ):
             # The manifest is written last because it records the digests of
             # the members that precede it.
             manifest_tar = tarfile.TarInfo(MANIFEST_NAME)
@@ -468,6 +483,7 @@ def import_engagement(
     as_id: str | None = None,
     force: bool = False,
     check_only: bool = False,
+    sink: Sink | None = None,
 ) -> ArchiveReport:
     """Verify an archive and restore it under a fresh engagement directory."""
 
@@ -556,8 +572,21 @@ def import_engagement(
         shutil.rmtree(root)
     staging.replace(root)
 
+    # Place the audit chain at its canonical location. For a vault-backed
+    # engagement this is outside the engagement directory.
+    audit_target = paths.engagement_audit_file(engagement_id)
+    if audit_target.resolve().parent != root.resolve():
+        audit_target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        extracted_audit = root / "audit.jsonl"
+        if extracted_audit.is_symlink():
+            extracted_audit.unlink()
+        elif extracted_audit.is_file():
+            extracted_audit.replace(audit_target)
+        with contextlib.suppress(OSError):
+            audit_target.chmod(0o600)
+
     renamed = engagement_id != manifest.engagement_id
-    AuditLog(paths.logs_dir / "audit.jsonl").append(
+    AuditLog(paths.platform_audit_file(), vault=Vault(paths), sink=sink).append(
         "engagement.imported",
         engagement=engagement_id,
         data={
@@ -568,7 +597,12 @@ def import_engagement(
             "files": len(manifest.files),
         },
     )
-    engagement_audit = AuditLog(paths.engagement_audit_file(engagement_id))
+    engagement_audit = AuditLog(
+        paths.engagement_audit_file(engagement_id),
+        vault=Vault(paths),
+        sink=sink,
+        chain=engagement_id,
+    )
     engagement_audit.append(
         "engagement.imported",
         engagement=engagement_id,

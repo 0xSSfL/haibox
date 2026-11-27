@@ -140,3 +140,23 @@ def test_symlinked_parent_directory_is_rejected(tmp_path: Path) -> None:
         log.append("event")
     with pytest.raises(AuditError):
         log.read()
+
+
+def test_a_vault_owned_chain_is_checked_before_it_is_read(tmp_path: Path) -> None:
+    from haibox.errors import VaultError
+    from haibox.paths import Paths, VaultPaths
+    from haibox.vault import Vault
+
+    paths = Paths(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
+    paths.ensure()
+    vault_root = tmp_path / "vault"
+    (vault_root / "audit").mkdir(parents=True)
+    configured = paths.with_vault(VaultPaths(root=vault_root, uid=424242, gid=424242))
+    log = AuditLog(
+        configured.platform_audit_file(),
+        vault=Vault(configured, runner_uid=1000),
+    )
+    with pytest.raises(VaultError):
+        log.read()
+    with pytest.raises(VaultError):
+        log.append("event")

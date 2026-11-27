@@ -252,12 +252,12 @@ disabling it.
 
 | Command | Purpose |
 |---|---|
-| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--authorized-by`, `--authorization-ref`, `--not-before`, `--expires`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`. |
+| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--authorized-by`, `--authorization-ref`, `--not-before`, `--expires`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`, `--network` (`isolated`, `scoped`, or `none`), `--egress-proxy`, `--egress-port`. `--workspace-quota` is **refused**: strict workspace quotas are not enforced by this build (see below). |
 | `list` | List engagements with status and profile. |
 | `show [ID] [--json]` | Show one engagement. |
 | `use ID` | Set the current engagement. |
 | `current` | Print the current engagement. |
-| `archive [ID]` | Mark archived and clear the current pointer; data stays in place. |
+| `archive [ID]` | Stop the runner and the egress proxy, mark archived, and clear the current pointer; data stays in place. |
 | `export [ID] [-o PATH] [--with-secrets]` | Write a verifiable archive and print its SHA-256. |
 | `import ARCHIVE [--as ID] [--force] [--check]` | Verify and restore; `--check` verifies only. |
 | `destroy [ID] [--force] [--yes]` | Delete the engagement and its local data. |
@@ -274,7 +274,7 @@ disabling it.
 | `rm [ID] [--force] [--yes]` | Remove the runner. |
 | `ps [--all/--running]` | List HAIBOX-managed containers with their health state. |
 | `inspect [ID]` | Print container info as JSON. |
-| `stats [ID]` | One read-only `docker stats` sample plus uptime. |
+| `stats [ID]` | One read-only `docker stats` sample plus uptime and the current workspace usage. |
 | `logs [ID] [-n N]` | Show container logs. |
 
 ### 7.4 `image`
@@ -296,7 +296,7 @@ disabling it.
 | `check TARGET [--port N] [--engagement ID]` | Evaluate a target; exits non-zero if denied. |
 | `validate [ID] [--file PATH] [--allow-empty]` | Compile every entry; exits non-zero on anything the matcher would reject. |
 | `diff FILE [--engagement ID]` | Compare the frozen scope with a proposed file; exits 1 when they differ. |
-| `edit [ID] [--file PATH] [--yes] [--allow-empty]` | Open an editor (or apply a file), validate, confirm, then re-freeze with an audit entry. |
+| `edit [ID] [--file PATH] [--yes] [--allow-empty]` | Open an editor (or apply a file), validate, confirm, then re-freeze with an audit entry. If the egress proxy is running it is restarted, which drops existing proxied connections and reloads the new scope. |
 | `binding [ID] [--json]` | Show whether the scope file matches the hash recorded in the audit chain and whether its window is open. Exits 1 when it does not. |
 | `bind [ID] [--yes] [--allow-empty]` | Re-attest the current scope and record its hash in the audit chain. Refuses a file that no longer matches the frozen snapshot. |
 
@@ -326,9 +326,71 @@ disabling it.
 |---|---|
 | `verify [--engagement ID]` | Verify the hash chain; for an engagement it also verifies the command log and every audit back-link. |
 | `tail [-n N] [--engagement ID]` | Print recent entries. |
+| `sink-status [--chain NAME]` | Compare every chain with its off-VM copy; exits 1 when a copy is behind, divergent, ahead, or corrupt. |
+| `sink-reconcile [--chain NAME]` | Append the local entries the sink is missing. Only appends; a divergent, ahead, or corrupt sink is refused. |
 | `commands [-n N] [--engagement ID]` | Print recent command-log entries with the redacted argv, class, exit code, and duration. |
 
-### 7.9 `report`
+#### The off-VM sink
+
+`sink.path` points at a directory on another host or another volume (a
+network share, a removable disk, a second machine). Audit entries are
+appended to the sink copy of the chain and evidence artifacts are copied into
+it read-only:
+
+```yaml
+sink:
+  enabled: true
+  path: /mnt/evidence-sink
+```
+
+Nothing in the sink is ever rewritten or removed, and a second copy of an
+evidence id is refused. The local chain stays authoritative; when the sink is
+configured and the copy fails, the command reports the failure instead of
+pretending the data left the workstation.
+
+A failed copy leaves the sink *behind*, and later writes do not append past
+the gap: the proxy of the chain checks the sink tail and refuses an entry that
+does not continue it. After the sink is reachable again:
+
+```bash
+uv run haibox audit sink-status      # per-chain local/sink counts and state
+uv run haibox audit sink-reconcile   # append only the missing suffix
+```
+
+`sink-reconcile` refuses a sink that is divergent (the copies disagree), ahead
+of the local chain, or corrupt (including a torn trailing line from an
+interrupted write). It never rewrites the copy, because that would destroy
+evidence; the operator has to decide which copy is authoritative.
+
+### 7.9 `vault`
+
+The `haibox-vault` identity owns the secret stores and the audit chains, so
+the files are not owned by the account a runner uses. The identity is a
+numeric uid/gid, not a system account: HAIBOX does not manage host users.
+
+| Command | Purpose |
+|---|---|
+| `status [--json]` | Report the vault path, the identity, the owner, the mode, and what still keeps the vault from being usable. |
+| `init` | Create the vault layout (mode 0700) and hand it to the identity. As a non-root user the command prints the `chown` an administrator has to run. |
+| `migrate [--engagement ID]` | Move the legacy secret store and audit chains into the vault. Every file is copied, verified byte for byte, and only then removed. |
+
+With no identity configured the layout is unchanged and `vault status` reports
+the vault as unprovisioned. With an identity configured the store and the
+chains move out of the engagement directory, and every read and write checks
+the ownership and the mode — a mis-provisioned vault **fails closed** instead
+of silently falling back to operator-owned state.
+
+Configure the identity in the configuration file:
+
+```yaml
+vault:
+  uid: 65532
+  gid: 65532
+  name: haibox-vault
+  path: /var/lib/haibox-vault
+```
+
+### 7.10 `report`
 
 | Command | Purpose |
 |---|---|
@@ -337,7 +399,7 @@ disabling it.
 | `finding add TITLE --severity S [--description] [--evidence ID ...] [--command-id cmd-...] [--recommendation] [--status] [--json]` | Record a finding, refusing an evidence or command id that does not resolve. |
 | `finding list [--severity] [--status] [--json]` / `finding status ID STATUS` / `finding rm ID [--yes]` | Manage findings. |
 
-### 7.10 `vpn`
+### 7.11 `vpn`
 
 | Command | Purpose |
 |---|---|
@@ -350,7 +412,7 @@ disabling it.
 The VPN gateway image is not built in M1. `vpn up` fails cleanly; transparent
 routing and the kill switch are not implemented.
 
-### 7.11 `gui`
+### 7.12 `gui`
 
 | Command | Purpose |
 |---|---|
@@ -508,10 +570,6 @@ hostnames is refused at creation time rather than partly enforced.
 
 Two limits matter before you use it:
 
-- **`scoped` does not provide external egress.** The runner has no default
-  route, so it cannot reach an authorized external target either. `scoped` is
-  strictly more restrictive than the scope file, never less. If you need
-  external targets, `scoped` is not the supported path yet.
 - **The policy is not yet verified on a real Docker endpoint.** The generated
   rulesets have been loaded in a real kernel with `unshare -rn nft -f` and read
   back, and the host-bound block has been demonstrated at packet level inside
@@ -519,6 +577,85 @@ Two limits matter before you use it:
   out-of-scope connection is dropped even when the tool ignores the scope file,
   and that Docker's own `FORWARD` rules cannot accept what this table drops —
   are open M2 work and need a root-capable Docker host. See ADR-0012.
+- **A scoped runner without the egress proxy has no external egress at all.**
+  The runner has no default route, so it cannot reach an authorized external
+  target either: `scoped` without the proxy is strictly more restrictive than
+  the scope file, never less. The proxy (below) is the supported path to an
+  authorized external target.
+
+### Controlled egress with the proxy
+
+The scope-enforcing proxy gives a `scoped` runner a controlled path to the
+targets the scope names (ADR-0013):
+
+```bash
+uv run haibox engagement init my-lab \
+  --target 10.10.20.5 --allowed-port 443 \
+  --network scoped --egress-proxy
+```
+
+`--network scoped` puts the engagement on the scoped network shape; the
+built-in profiles are `isolated`, so the network mode is chosen explicitly.
+`--egress-proxy` adds the proxy and fails if the engagement is not `scoped`.
+`--egress-port` changes the port the proxy listens on (default `3129`).
+
+What changes:
+
+- The proxy runs in its own container, `haibox-egress-<id>`. It joins the
+  engagement network and, second, an *egress segment* — a plain bridge with a
+  default route that no runner joins, so it is the only path off the host a
+  scoped runner can use.
+- The runner keeps no route and no capability. It gains `HTTP_PROXY` and
+  `HTTPS_PROXY` pointing at the proxy, with an empty `NO_PROXY`.
+- The proxy applies the same matcher as the CLI: a destination the scope does
+  not authorise is refused with `403` before a socket is opened, exclusions
+  win over the allow-list, and the loopback, link-local, and metadata ranges
+  are refused whatever the scope says.
+- The proxy is not privileged: no capabilities, no devices, no published
+  port, a read-only root filesystem, and two read-only mounts (the scope file
+  and the platform package it runs from). It runs from `haibox/core`, which
+  has Python and the standard library.
+- `haibox container start` creates and starts the proxy before the runner and
+  removes it with the runner; `haibox engagement destroy` removes the proxy
+  and the egress segment.
+
+Two properties to keep in mind:
+
+- **A tool that ignores the proxy variables gets no egress.** That is the
+  intended failure mode, but it means a tool that does its own networking
+  (a raw socket, a non-HTTP protocol) cannot work through the proxy. The
+  proxy speaks HTTP and `CONNECT` only.
+- **The scope is the authority for what the proxy may reach, but it is not
+  enough for private space.** A hostname entry authorises the public addresses
+  that name resolves to; a private or reserved address (RFC1918, ULA,
+  loopback, link-local, metadata) must also be named explicitly as an address
+  or CIDR. The proxy resolves a name once, validates every answer, and
+  connects to a validated numeric address, so DNS rebinding cannot move the
+  connection. The Docker host (the egress-segment gateway) is refused even if
+  the scope names it.
+- **A scope change restarts the proxy.** The proxy reads the scope file once,
+  and `haibox scope edit` restarts it after writing the new scope. Existing
+  proxied connections are dropped, and if the proxy does not come back the
+  command fails and the runner has no egress. The engagement's nftables
+  allowlist is rewritten to the new scope at the same time whenever the runner
+  exists; if it cannot be, the runner is stopped instead of running under the
+  older, wider table. `container start`/`restart` and the implicit start in `run`/`shell`
+  re-apply and verify the table, so a runner never starts without its policy
+  after a host reboot. A
+  stopped proxy stays stopped. Archiving or destroying the engagement stops
+  the proxy and the runner.
+
+### Workspace quota
+
+`--workspace-quota` is **not available** in this build. The workspace is an
+independently bind-mounted host directory, so Docker's `--storage-opt size=`
+(which bounds the container's writable layer, and the root filesystem is
+read-only anyway) does not bound it, and a start-time size check is bypassed by
+writing afterwards. The flag is refused with an explicit error rather than
+accepting a limit that nothing enforces; strict enforcement needs a filesystem
+project quota on a dedicated volume and root, and is tracked as a release
+blocker in `docs/roadmap.md`. `haibox container stats` still reports current
+workspace usage.
 
 ### What the scope file is not
 
@@ -528,7 +665,8 @@ runner has no route, so a tool that ignores the file fails, but the scope is not
 what stops it. Under `scoped` the scope addresses, exclusions and per-entry ports
 are compiled into the host policy, but that policy has only been exercised
 against a real kernel inside a private namespace, not against Docker, and
-`scoped` allows no external target at all.
+`scoped` allows no external target at all unless the egress proxy is
+enabled.
 
 ---
 

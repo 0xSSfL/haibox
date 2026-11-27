@@ -13,9 +13,10 @@ import pytest
 
 from haibox.engagement import EngagementManager
 from haibox.errors import ScopeError
+from haibox.matching import rule_from_entry
 from haibox.models import Scope
 from haibox.paths import Paths
-from haibox.scope import ScopeMatcher, _rule_from_entry, diff_scopes, validate_scope
+from haibox.scope import ScopeMatcher, diff_scopes, validate_scope
 from tests.conftest import invoke
 
 
@@ -53,7 +54,7 @@ def test_validate_normalises_entries_and_drops_duplicates() -> None:
 def test_normalisation_preserves_the_entry_it_rewrites(entry: str) -> None:
     """Normalising must not change what the entry means.
 
-    ``_rule_from_entry`` stores an IPv6 host unbracketed, so re-emitting
+    ``rule_from_entry`` stores an IPv6 host unbracketed, so re-emitting
     ``host:port`` turned ``[::1]:443`` into ``::1:443`` — a *different address*,
     which denied the intended target and allowed an unauthorized one.  A
     port-pinned wildcard was worse: ``*.example.com:443`` lost its port
@@ -64,8 +65,8 @@ def test_normalisation_preserves_the_entry_it_rewrites(entry: str) -> None:
         Scope(allowed=[entry], excluded=[], allowed_ports=[])
     ).normalised.allowed[0]
 
-    before = _rule_from_entry(entry)
-    after = _rule_from_entry(normalised)
+    before = rule_from_entry(entry)
+    after = rule_from_entry(normalised)
     assert (before.kind, before.host, before.port) == (after.kind, after.host, after.port)
 
 

@@ -19,19 +19,23 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from haibox.errors import AuditError
+from haibox.errors import AuditError, SinkError
 from haibox.utils.redact import redact
 from haibox.utils.time import iso_now
+
+if TYPE_CHECKING:  # pragma: no cover - import cycle guard
+    from haibox.sink import Sink, SinkChainState
+    from haibox.vault import Vault
 
 GENESIS_HASH = "0" * 64
 
 
 def _canonical(payload: dict[str, Any]) -> bytes:
-    return json.dumps(
-        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    ).encode("utf-8")
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
 
 
 def _hash_payload(payload: dict[str, Any]) -> str:
@@ -47,18 +51,50 @@ class AuditVerification:
 
 
 class AuditLog:
-    def __init__(self, path: Path, actor: str | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        actor: str | None = None,
+        vault: Vault | None = None,
+        sink: Sink | None = None,
+        chain: str = "platform",
+    ) -> None:
         self.path = path
         self.actor = actor or getpass.getuser()
+        self.vault = vault
+        self.sink = sink
+        self.chain = chain
 
     def _ensure_parent(self) -> None:
         if self.path.parent.is_symlink():
-            raise AuditError(
-                f"audit directory must not be a symbolic link: {self.path.parent}"
-            )
+            raise AuditError(f"audit directory must not be a symbolic link: {self.path.parent}")
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with contextlib.suppress(OSError):
             self.path.parent.chmod(0o700)
+
+    def _ship(self, payload: dict[str, Any]) -> None:
+        """Copy the entry into the off-VM sink, failing closed.
+
+        The local chain stays authoritative.  When the sink is configured and
+        the copy fails, the command reports it: the operator must know that
+        the entry did not leave the workstation.  The sink append is bound to
+        the entry's position in the chain, so a sink that missed an earlier
+        entry refuses the write instead of growing a broken chain.
+        """
+
+        if self.sink is None or not self.sink.configured:
+            return
+        try:
+            self.sink.append_audit(
+                payload,
+                chain=self.chain,
+                expect_prev_hash=str(payload.get("prev_hash")),
+                expect_seq=int(payload.get("seq", 0)),
+            )
+        except SinkError as exc:
+            raise AuditError(
+                f"the audit entry was written to {self.path} but the off-VM sink copy failed: {exc}"
+            ) from exc
 
     def _last_entry(self, handle: Any) -> dict[str, Any] | None:
         handle.seek(0)
@@ -84,6 +120,8 @@ class AuditLog:
         if not event.strip():
             raise AuditError("audit event name must not be empty")
         self._ensure_parent()
+        if self.vault is not None:
+            self.vault.require_access(self.path)
         flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
@@ -117,6 +155,7 @@ class AuditLog:
                     os.fsync(handle.fileno())
                 with contextlib.suppress(OSError):
                     self.path.chmod(0o600)
+                self._ship(payload)
                 return payload
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
@@ -124,10 +163,12 @@ class AuditLog:
     def read(self, limit: int | None = None) -> list[dict[str, Any]]:
         if limit is not None and limit < 0:
             raise AuditError("audit read limit must not be negative")
+        if self.vault is not None and self.path.parent.is_dir():
+            # Reading vault state is an access, so the same ownership and mode
+            # check that guards writes guards reads.
+            self.vault.require_access(self.path)
         if self.path.parent.is_symlink():
-            raise AuditError(
-                f"audit directory must not be a symbolic link: {self.path.parent}"
-            )
+            raise AuditError(f"audit directory must not be a symbolic link: {self.path.parent}")
         if self.path.is_symlink():
             raise AuditError(f"audit log must not be a symbolic link: {self.path}")
         if not self.path.exists():
@@ -199,7 +240,101 @@ def audit_platform(
     event: str,
     *,
     data: dict[str, Any] | None = None,
+    sink: Sink | None = None,
 ) -> dict[str, Any]:
     """Append to the platform-wide audit log."""
 
-    return AuditLog(paths.logs_dir / "audit.jsonl").append(event, data=data)
+    from haibox.vault import Vault  # local import: avoids a module cycle
+
+    return AuditLog(
+        paths.platform_audit_file(),
+        vault=Vault(paths),
+        sink=sink,
+        chain="platform",
+    ).append(event, data=data)
+
+
+def sink_chain_state(local: AuditLog, sink: Sink) -> SinkChainState:
+    """Compare the local chain with its sink copy without changing either."""
+
+    from haibox.sink import SinkChainState  # local import: avoids a module cycle
+
+    entries = local.read()
+    try:
+        sink_entries = sink.read_audit(local.chain)
+    except SinkError as exc:
+        return SinkChainState(local.chain, len(entries), 0, "sink-unreadable", str(exc))
+    if sink_entries:
+        verification = sink.verify_audit(local.chain)
+        if not verification.valid:
+            return SinkChainState(
+                local.chain,
+                len(entries),
+                len(sink_entries),
+                "sink-broken",
+                verification.error or "the sink chain does not verify",
+            )
+    if len(sink_entries) > len(entries):
+        return SinkChainState(
+            local.chain,
+            len(entries),
+            len(sink_entries),
+            "sink-ahead",
+            "the sink holds entries the local chain does not",
+        )
+    for index, sink_entry in enumerate(sink_entries):
+        if str(sink_entry.get("hash")) != str(entries[index].get("hash")):
+            return SinkChainState(
+                local.chain,
+                len(entries),
+                len(sink_entries),
+                "diverged",
+                f"the chains disagree at entry {index + 1}",
+            )
+    if len(sink_entries) == len(entries):
+        return SinkChainState(local.chain, len(entries), len(sink_entries), "in-sync")
+    return SinkChainState(
+        local.chain,
+        len(entries),
+        len(sink_entries),
+        "sink-behind",
+        f"{len(entries) - len(sink_entries)} local entr"
+        f"{'y is' if len(entries) - len(sink_entries) == 1 else 'ies are'} not in the sink",
+    )
+
+
+def reconcile_sink(local: AuditLog, sink: Sink) -> int:
+    """Append the local entries the sink is missing, and nothing else.
+
+    Recovery only appends: a chain that is corrupt, ahead of the local one, or
+    divergent is reported and left untouched, because rewriting it would
+    destroy evidence.  Returns the number of entries appended.
+    """
+
+    if not sink.configured:
+        raise AuditError("no off-VM sink is configured")
+    verification = local.verify()
+    if not verification.valid:
+        raise AuditError(
+            f"the local audit chain {local.path} does not verify: {verification.error}"
+        )
+    state = sink_chain_state(local, sink)
+    if state.state in ("in-sync",):
+        return 0
+    if state.state != "sink-behind":
+        raise AuditError(
+            f"cannot reconcile chain {local.chain!r}: {state.state}: {state.detail}. "
+            "The sink was left untouched; an operator has to decide which copy is "
+            "authoritative"
+        )
+    entries = local.read()
+    appended = 0
+    for entry in entries[len(sink.read_audit(local.chain)) :]:
+        sink.append_audit(
+            entry,
+            chain=local.chain,
+            expect_prev_hash=str(entry.get("prev_hash")),
+            expect_seq=int(entry.get("seq", 0)),
+        )
+        appended += 1
+    return appended

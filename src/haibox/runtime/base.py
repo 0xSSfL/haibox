@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from haibox.models import NetworkProfile, Scope
+    from haibox.runtime.egress_spec import EgressProxySpec
     from haibox.runtime.spec import ContainerSpec
     from haibox.runtime.vpn_spec import VpnGatewaySpec
 
@@ -178,7 +179,25 @@ class ContainerRuntime(Protocol):
 
     def remove_policy(self, engagement_id: str) -> None: ...
 
+    def ensure_network(
+        self,
+        name: str,
+        engagement_id: str,
+        network_profile: NetworkProfile | None = None,
+    ) -> None:
+        """Create the engagement network if it does not exist yet."""
+
+    def network_connect(self, container: str, network: str) -> None:
+        """Attach a running or created container to another managed network."""
+
+    def egress_network_create(self, name: str, engagement_id: str) -> None:
+        """Create the bridge that carries the proxy's default route."""
+
+    def egress_network_remove(self, name: str, engagement_id: str) -> None: ...
+
     def create_container(self, spec: ContainerSpec, *, scope_hash: str = "") -> str: ...
+
+    def create_egress_proxy(self, spec: EgressProxySpec) -> str: ...
 
     def create_vpn_gateway(self, spec: VpnGatewaySpec) -> str: ...
 

@@ -10,20 +10,58 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
 
 from haibox.errors import ValidationError
-from haibox.models import ALLOWED_CAPABILITIES, FORBIDDEN_ENV_KEYS, Engagement, Healthcheck
+from haibox.models import (
+    ALLOWED_CAPABILITIES,
+    FORBIDDEN_ENV_KEYS,
+    Engagement,
+    Healthcheck,
+    NetworkMode,
+)
 from haibox.paths import Paths
 from haibox.runtime.base import labels_for
-
-NetworkMode = Literal["isolated", "none", "scoped"]
 
 _NAME_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
 _NETWORK_RE = re.compile(r"^(haibox-[a-z0-9][a-z0-9-]{0,61}|none)$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MEMORY_RE = re.compile(r"^[1-9][0-9]*[bkmg]?$", re.IGNORECASE)
 _IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@:+-]*$")
+
+_QUOTA_MULTIPLIERS = {"b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
+
+
+def quota_bytes(value: str) -> int:
+    """Parse a Docker-style size (``512m``, ``2g``, ``1073741824``)."""
+
+    text = value.strip().lower()
+    if not text:
+        raise ValidationError("quota must not be empty")
+    unit = text[-1] if not text[-1].isdigit() else ""
+    number = text[:-1] if unit else text
+    try:
+        amount = int(number)
+    except ValueError as exc:
+        raise ValidationError(f"invalid quota: {value!r}") from exc
+    return amount * _QUOTA_MULTIPLIERS.get(unit, 1)
+
+
+def workspace_usage(path: Path) -> int:
+    """Bytes the workspace tree occupies on disk.
+
+    The block count is used instead of the file size so that sparse files and
+    hard links are counted the way the filesystem accounts for them.
+    """
+
+    total = 0
+    for entry in path.rglob("*"):
+        try:
+            stat = entry.stat()
+        except OSError:
+            continue
+        if not entry.is_symlink():
+            total += stat.st_blocks * 512
+    return total
 
 
 @dataclass(frozen=True)
@@ -43,6 +81,7 @@ class ContainerSpec:
     labels: dict[str, str] = field(default_factory=dict)
     network_profile: NetworkMode = "isolated"
     healthcheck: Healthcheck | None = None
+    workspace_quota: str = ""
     hostname: str = ""
     sleep_command: tuple[str, ...] = ("/bin/sh", "-c", "exec sleep infinity")
 
@@ -76,6 +115,21 @@ class ContainerSpec:
                 raise ValidationError("healthcheck command must not be empty")
             if self.healthcheck.command.startswith("-"):
                 raise ValidationError("healthcheck command must not start with '-'")
+        if self.workspace_quota:
+            # The workspace is an independently bind-mounted host directory.
+            # Docker's ``--storage-opt size=`` bounds the container's writable
+            # layer, not a bind mount, so it would not enforce this limit — and
+            # on a daemon without project-quota support it would make the
+            # container impossible to create.  Until a real filesystem quota is
+            # implemented, a requested workspace quota is refused instead of
+            # silently downgraded to an advisory check.
+            raise ValidationError(
+                "a strict workspace quota is not enforced by this build: the workspace "
+                "is a bind mount, so neither the Docker writable-layer quota nor a "
+                "start-time size check bounds it during execution.  Remove "
+                "--workspace-quota; strict enforcement is tracked as a release blocker "
+                "in docs/roadmap.md"
+            )
         if self.labels.get("haibox.managed") != "true":
             raise ValidationError("container must carry the haibox.managed=true label")
         if not self.workspace.is_absolute() or not self.scope_file.is_absolute():
@@ -117,6 +171,7 @@ class ContainerSpec:
             labels=labels_for(engagement.id, engagement.profile, engagement.image),
             network_profile=runtime.network_mode,
             healthcheck=runtime.healthcheck,
+            workspace_quota=runtime.workspace_quota,
         )
 
     def to_create_args(self) -> list[str]:
@@ -216,6 +271,7 @@ class ContainerSpec:
             "memory": self.memory,
             "pids_limit": self.pids_limit,
             "capabilities": self.capabilities,
+            "workspace_quota": self.workspace_quota,
             "environment_keys": sorted(self.environment),
             "labels": self.labels,
             "read_only": True,

@@ -157,14 +157,37 @@ and adds a per-engagement nftables table: out-of-scope addresses and host-bound
 traffic are dropped, the allowlist mirrors `ScopeMatcher` (per-entry ports and
 the port allow-list included, so it is never wider than the matcher), and a
 scope containing hostnames is refused at creation time rather than partly
-enforced. Its limit is the opposite one — a `scoped` runner cannot reach its
-*authorized* external targets either, so `scoped` is strictly more restrictive
-than the scope file and provides no external egress. Enforcement on a real
-Docker endpoint is also unverified: real `nft` evidence comes from `unshare -rn`
+enforced. Enforcement of that table on a real Docker endpoint is still
+unverified: real `nft` evidence comes from `unshare -rn`
 (ruleset load and read-back) and a packet-level probe in `unshare -rmn`, but
 neither touches Docker. Do not describe out-of-scope traffic as network-enforced
 on a real host until the negative integration tests run and Docker's own
 `FORWARD` rules are proven unable to accept what the engagement table drops.
+
+Since 2026-11-18 the scoped profile also has a controlled egress path
+(ADR-0016): a scope-enforcing proxy in its own container, which the runner
+reaches on the engagement network and which reaches the world through a
+separate egress segment that no runner joins. The proxy applies the same
+matcher as the CLI, refuses the loopback, link-local, and metadata ranges
+whatever the scope says, and refuses an unauthorised destination before a
+socket is opened. A hostname is resolved once, every resolved address is
+validated, and the connection is pinned to a validated numeric address, so a
+DNS answer cannot move an authorised name into a different network after the
+decision; a resolved private or reserved address needs an explicit scope
+entry, and the Docker host gateway is refused even when the scope names it.
+This was exercised against a real Docker endpoint: an authorised private
+target was reachable, a hostname for that target was refused until its
+address was named explicitly, an unauthorised destination was refused with
+`403`, the host gateway and the loopback were refused, and a client that
+ignored the proxy variables had no egress at all. A scope edit restarts the
+proxy, which drops existing tunnelled connections and refuses the removed
+target afterwards (verified on the same endpoint). The residual risk moved
+rather than disappeared: the egress path now exists, so the proxy is a
+component that enforces the scope in userspace, and a tool that ignores the
+proxy variables gets no egress (fail-closed, but not a guarantee). The
+end-to-end scoped engagement — the proxy and a real runner together — has not
+been run, because creating a scoped runner needs the host nftables policy and
+therefore root.
 
 ### T4. DNS rebinding and name resolution
 
@@ -175,12 +198,20 @@ check, or a tool uses DNS to reach a metadata service.
 - the matcher never resolves names; IP targets only match IP/CIDR rules;
 - the isolated bridge has no host address or external gateway, so external DNS
   fails (verified 2026-11-04);
-- no host DNS configuration is mounted.
+- no host DNS configuration is mounted;
+- the egress proxy resolves an authorised hostname once, validates **every**
+  answer against the blocked ranges and the scope exclusions, requires an
+  explicit scope entry for a resolved private or reserved address, and
+  connects to a validated numeric address. The name is never resolved again,
+  so a second lookup (classic rebinding) cannot change the destination, and a
+  single blocked answer refuses the whole name. IPv4-mapped IPv6 answers are
+  folded before the check (unit tests, and a real Docker endpoint).
 
 **Residual risk:** Docker's embedded DNS at `127.0.0.11` resolves container
-names on the same network; this is intended. If a future VPN gateway provides
-DNS, it must resolve through the policy, not around it. IPv6 must be covered
-explicitly; an IPv4-only policy is insufficient.
+names on the same network; this is intended. A hostname entry authorises the
+public addresses that name resolves to; internal targets must be named as
+addresses or CIDRs as well. If a future VPN gateway provides DNS, it must
+resolve through the policy, not around it.
 
 ### T5. Host service access
 
@@ -327,11 +358,17 @@ restored scope only when the archived chain itself recorded that scope hash for
 that engagement, so a snapshot and its scope file edited together cannot become
 a runnable engagement just because they are internally consistent.
 
-**Residual risk:** a host user can rewrite the entire chain. The log is not
-signed and is not shipped off-host, so an archive can be rebuilt into a
-self-consistent but fabricated history; the import attestation catches an
-inconsistent archive, not a forged one. The future vault identity and remote
-append-only sink address this.
+**Current mitigations (2026-11-17):** the `haibox-vault` identity can own the
+audit chains and the secret stores, so a process running as the operator
+account cannot rewrite them; the append-only off-VM sink receives a copy of
+every entry and of every evidence artifact, and a failed copy fails the
+command that triggered it.
+
+**Residual risk:** a host user in the vault identity can still rewrite the
+local chain. The log is not signed, and the sink copy is not proof against an
+operator who controls both ends. An archive can still be rebuilt into a
+self-consistent but fabricated history: the import attestation catches an
+inconsistent archive, not a forged one.
 
 ### T12. Supply-chain compromise
 
@@ -360,13 +397,17 @@ A compromised upstream at the pinned version is still possible.
 exhausts memory.
 
 **Current mitigations:** CPU, memory, and PID limits; log rotation; tmpfs size
-limits; `engagement usage` reports the host-side footprint and `preflight`
-can fail over a configured workspace limit.
+limits. Workspace usage is reported by `haibox container stats`, and
+`engagement usage` measures the host-side footprint.
 
-**Residual risk:** no workspace disk quota is enforced; `usage` measures and
-reports, it does not cap, so a runner can still fill the host disk.
-Add a project quota or a dedicated volume with a quota before untrusted
-engagements.
+**Residual risk:** **there is no enforced workspace quota.** The workspace is
+an independently bind-mounted host directory, so the daemon's writable-layer
+`--storage-opt size=` does not bound it, and a start-time size check is
+bypassed by writing afterwards. A requested `--workspace-quota` is therefore
+refused instead of being presented as a limit; strict enforcement (a
+filesystem project quota on a dedicated volume) needs root and is an open
+release blocker. Until it ships, a runner can fill the host disk up to the
+host's own free space.
 
 The optional health probe is in-container only: Docker runs it with
 `/bin/sh -c` as the runner user, inside the same namespaces and the read-only
