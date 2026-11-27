@@ -29,7 +29,7 @@ import yaml
 from haibox.audit import AuditLog
 from haibox.errors import ArchiveError, EngagementError, ScopeError
 from haibox.paths import Paths, validate_engagement_id
-from haibox.scope import load_scope, validate_scope
+from haibox.scope import Scope, compute_scope_hash, load_scope, validate_scope
 from haibox.sink import Sink
 from haibox.utils.time import iso_now
 from haibox.vault import Vault
@@ -42,7 +42,13 @@ _REQUIRED_MEMBERS = ("engagement.yaml", "scope.json")
 # Directories that are archived.  Anything else in the engagement directory
 # (including a stale temporary file) is left behind on purpose.
 _INCLUDED_DIRS = ("workspace", "evidence", "reports")
-_INCLUDED_FILES = ("engagement.yaml", "scope.json", "audit.jsonl")
+_INCLUDED_FILES = (
+    "engagement.yaml",
+    "scope.json",
+    "audit.jsonl",
+    "commands.jsonl",
+    "findings.json",
+)
 
 
 @dataclass(frozen=True)
@@ -325,6 +331,62 @@ def _load_manifest(archive: Path) -> tuple[ArchiveManifest, tarfile.TarFile]:
     return manifest, tar
 
 
+# Events that record the scope an engagement is bound to.  The newest one for
+# the archived id is the attestation an import relies on.
+_SCOPE_EVENTS = ("engagement.created", "engagement.scope_changed")
+
+
+def _archived_scope_attestation(directory: Path, engagement_id: str) -> str:
+    """Return the scope hash the archived audit chain attested, if any.
+
+    Verify cannot rely on the archived snapshot alone: a snapshot and the scope
+    file inside the same archive can be edited together, and the manifest that
+    would notice is part of the archive too. The archived chain is the only
+    part that is hash-linked, so the frozen hash has to appear in it for the
+    engagement it belongs to, and it has to describe the scope file next to it.
+    """
+
+    try:
+        engagement = yaml.safe_load((directory / "engagement.yaml").read_text("utf-8"))
+        scope_payload = json.loads((directory / "scope.json").read_text("utf-8"))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise ArchiveError(f"cannot read the archived engagement: {exc}") from exc
+    if not isinstance(engagement, dict):
+        raise ArchiveError("archived engagement.yaml is not an object")
+    snapshot_hash = str(engagement.get("scope_hash") or "")
+    if not snapshot_hash:
+        # Exports made before the scope binding existed carry no frozen hash.
+        # They import unbound, which fails closed: no runner can start until an
+        # operator binds a scope for the restored engagement.
+        return ""
+    try:
+        scope = Scope.model_validate(scope_payload)
+    except ValueError as exc:
+        raise ArchiveError(f"archived scope.json is invalid: {exc}") from exc
+    if compute_scope_hash(scope) != snapshot_hash:
+        raise ArchiveError(
+            "the archived scope does not match the hash frozen in engagement.yaml"
+        )
+    log_path = directory / "audit.jsonl"
+    if not log_path.is_file():
+        raise ArchiveError("the archive has no audit chain to attest its scope")
+    log = AuditLog(log_path)
+    verification = log.verify()
+    if not verification.valid:
+        raise ArchiveError(f"archive audit chain is broken: {verification.error}")
+    recorded = ""
+    for entry in log.read():
+        if entry.get("event") in _SCOPE_EVENTS and entry.get("engagement") == engagement_id:
+            data = entry.get("data")
+            if isinstance(data, dict):
+                recorded = str(data.get("scope_hash") or "")
+    if recorded != snapshot_hash:
+        raise ArchiveError(
+            "the archived audit chain does not attest the scope in this archive"
+        )
+    return snapshot_hash
+
+
 def verify_archive(archive: Path) -> ArchiveManifest:
     """Verify the manifest, every checksum, and the audit chain."""
 
@@ -376,6 +438,12 @@ def verify_archive(archive: Path) -> ArchiveManifest:
                 raise ArchiveError("archive audit entry count does not match its manifest")
             if manifest.audit_entries and verification.last_hash != manifest.audit_last_hash:
                 raise ArchiveError("archive audit chain head does not match its manifest")
+            # Attest here as well as after extraction, so `import --check`
+            # cannot approve an archive that a real import would refuse.
+            attested = Path(temp_dir)
+            _write_member(tar, "engagement.yaml", attested / "engagement.yaml")
+            _write_member(tar, "scope.json", attested / "scope.json")
+            _archived_scope_attestation(attested, manifest.engagement_id)
     finally:
         tar.close()
     return manifest
@@ -399,6 +467,13 @@ def _require_compilable_scope(scope_path: Path) -> None:
         raise ArchiveError(
             "archive scope does not compile: " + "; ".join(validation.errors)
         )
+
+
+def _write_member(tar: tarfile.TarFile, name: str, destination: Path) -> None:
+    handle = tar.extractfile(name)
+    if handle is None:
+        raise ArchiveError(f"archive member {name} is not a regular file")
+    destination.write_bytes(handle.read())
 
 
 def import_engagement(
@@ -449,6 +524,14 @@ def import_engagement(
             with os.fdopen(fd, "wb") as out:
                 shutil.copyfileobj(handle, out)
             destination.chmod(int(item["mode"]))
+            # Verify what was actually restored: verification opened the
+            # archive earlier, so re-read the bytes on disk instead of trusting
+            # that the second open saw the same file.
+            restored = _sha256_file(destination)
+            if restored != str(item["sha256"]):
+                raise ArchiveError(
+                    f"restored member {item['path']} does not match its checksum"
+                )
     finally:
         tar.close()
 
@@ -457,16 +540,34 @@ def import_engagement(
     for directory in ("workspace", "evidence", "reports"):
         (staging / directory).mkdir(parents=True, exist_ok=True, mode=0o700)
 
+    # Attest the restored binding before it becomes the live directory: a
+    # scope the archived chain never bound must not start a runner under a
+    # fresh `engagement.scope_changed` written by the importer.
+    attested = _archived_scope_attestation(staging, manifest.engagement_id)
+
     # An imported scope is a write path like any other: it must compile, or the
     # restored engagement silently denies every target.  Fail before the
     # staging directory is swapped in, so a rejected archive leaves the
-    # existing engagement untouched.
+    # existing engagement untouched.  This runs even when the archive carries
+    # no attestation, because pre-binding exports import unbound but still
+    # have to compile.
     try:
         _require_compilable_scope(staging / "scope.json")
     except ArchiveError:
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
+    previous_hash = ""
+    if root.exists():
+        try:
+            previous_hash = str(
+                yaml.safe_load((root / "engagement.yaml").read_text("utf-8")).get(
+                    "scope_hash"
+                )
+                or ""
+            )
+        except (OSError, ValueError, yaml.YAMLError):
+            previous_hash = ""
     if root.exists():
         shutil.rmtree(root)
     staging.replace(root)
@@ -496,16 +597,35 @@ def import_engagement(
             "files": len(manifest.files),
         },
     )
-    AuditLog(
+    engagement_audit = AuditLog(
         paths.engagement_audit_file(engagement_id),
         vault=Vault(paths),
         sink=sink,
         chain=engagement_id,
-    ).append(
+    )
+    engagement_audit.append(
         "engagement.imported",
         engagement=engagement_id,
         data={"source": str(archive.expanduser()), "files": len(manifest.files)},
     )
+    # A rename rewrites the engagement id but not the archived audit history, so
+    # the binding would filter every old entry out. Re-attest the restored scope
+    # here: the archived chain attested it, and the operator asked for this id.
+    # An archive from before the binding has nothing to re-attest, so the
+    # restored engagement stays unbound and cannot start a runner.
+    if attested:
+        engagement_audit.append(
+            "engagement.scope_changed",
+            engagement=engagement_id,
+            data={
+                "scope_hash": attested,
+                "reason": "restored from an archive",
+                "source_id": manifest.engagement_id,
+                # What the replaced binding was, so a `--force` that widens or
+                # narrows the scope leaves both hashes in the audit chain.
+                "previous_scope_hash": previous_hash,
+            },
+        )
     return ArchiveReport(
         engagement_id=engagement_id,
         path=archive.expanduser(),

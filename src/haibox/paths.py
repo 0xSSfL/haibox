@@ -178,6 +178,12 @@ class Paths:
 
         return replace(self, vault=vault)
 
+    def commands_file(self, engagement_id: str) -> Path:
+        return self.engagement_dir(engagement_id) / "commands.jsonl"
+
+    def findings_file(self, engagement_id: str) -> Path:
+        return self.engagement_dir(engagement_id) / "findings.json"
+
     def ensure(self) -> None:
         """Create the platform directories with restrictive permissions."""
 

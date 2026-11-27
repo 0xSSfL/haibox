@@ -21,6 +21,7 @@ from haibox.cli.engagement_cmd import engagement_app
 from haibox.cli.execution_cmd import register as register_execution
 from haibox.cli.gui_cmd import gui_app, gui_diagnostics
 from haibox.cli.image_cmd import image_app
+from haibox.cli.preflight_cmd import register as register_preflight
 from haibox.cli.report_cmd import report_app
 from haibox.cli.scope_cmd import scope_app
 from haibox.cli.store_cmd import audit_app, evidence_app, secret_app
@@ -55,6 +56,7 @@ app.add_typer(vault_app, name="vault")
 app.add_typer(gui_app, name="gui")
 app.add_typer(report_app, name="report")
 register_execution(app)
+register_preflight(app)
 
 console = ui.console
 

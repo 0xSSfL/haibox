@@ -19,7 +19,7 @@ from haibox.models import Engagement
 from haibox.runtime.base import ContainerRuntime
 from haibox.runtime.egress_spec import EgressProxySpec
 from haibox.runtime.spec import ContainerSpec, ensure_workspace_ownership, workspace_usage
-from haibox.scope import load_scope
+from haibox.scope import compute_scope_hash, load_scope
 
 container_app = typer.Typer(help="Manage engagement containers.")
 console = Console()
@@ -115,24 +115,39 @@ def _ensure_egress_proxy(
 
 
 def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerRuntime, str]:
+    # Fail closed before any container work: an unbound, expired, or drifted
+    # scope must not be able to reach a runner. The hash is carried into the
+    # revalidation so the policy is applied to the scope that was checked.
+    scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
+    scope_hash = compute_scope_hash(scope)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     info = runtime.inspect_container_optional(spec.name)
+    target = spec.name
     if info is None:
         _ensure_egress_proxy(obj, engagement, runtime)
         ensure_workspace_ownership(spec.workspace, spec.uid, spec.gid)
-        runtime.create_container(spec)
+        # Creation applies the scoped policy itself, so it gets the same
+        # validated hash: the adapter loads the scope from disk and must not
+        # apply one the engagement never attested. Start the ID it returns.
+        target = runtime.create_container(spec, scope_hash=scope_hash)
         obj.audit(
             "container.created",
             engagement=engagement.id,
             data={"name": spec.name, "image": spec.image},
         )
+    elif not info.running:
+        # A stopped runner keeps the policy from its creation; the scope may
+        # have been re-bound since. Revalidate before it runs again, and start
+        # the ID that was verified rather than the mutable name.
+        target = runtime.reverify_container(spec, scope_hash=scope_hash)
     if info is None or not info.running:
-        # An existing, stopped container has no guarantee that the table is
-        # still loaded (a reboot drops it), so reload it before the runner can
-        # execute anything.
+        # ``reverify_container`` re-applies and verifies the scoped policy for
+        # an existing runner, which covers the reboot case the reload below
+        # used to handle on its own.  The reload still runs first for the
+        # create path, where there is no earlier container to revalidate.
         _ensure_scoped_policy(obj, engagement, spec, runtime)
-        runtime.start_container(spec.name)
+        runtime.start_container(target)
         obj.audit(
             "container.started",
             engagement=engagement.id,
@@ -150,13 +165,14 @@ def container_create(
 
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
+    scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     if runtime.inspect_container_optional(spec.name) is not None:
         raise ContainerError(f"container already exists: {spec.name}")
     ensure_workspace_ownership(spec.workspace, spec.uid, spec.gid)
     _ensure_egress_proxy(obj, engagement, runtime)
-    container_id = runtime.create_container(spec)
+    container_id = runtime.create_container(spec, scope_hash=compute_scope_hash(scope))
     obj.audit(
         "container.created",
         engagement=engagement.id,
@@ -174,11 +190,14 @@ def container_start(
 
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
+    scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
     _ensure_egress_proxy(obj, engagement, runtime)
     _ensure_scoped_policy(obj, engagement, spec, runtime)
-    runtime.start_container(spec.name)
+    # Start the container that was verified, not a name that can be re-pointed.
+    target = runtime.reverify_container(spec, scope_hash=compute_scope_hash(scope))
+    runtime.start_container(target)
     obj.audit("container.started", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Started [bold]{spec.name}[/bold]")
 
@@ -208,10 +227,13 @@ def container_restart(
 
     obj = get_context(ctx)
     engagement = _engagement(obj, engagement_id)
+    scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     spec = _spec(obj, engagement)
+    _ensure_egress_proxy(obj, engagement, runtime)
     _ensure_scoped_policy(obj, engagement, spec, runtime)
-    runtime.restart_container(spec.name)
+    target = runtime.reverify_container(spec, scope_hash=compute_scope_hash(scope))
+    runtime.restart_container(target)
     obj.audit("container.restarted", engagement=engagement.id, data={"name": spec.name})
     console.print(f"Restarted [bold]{spec.name}[/bold]")
 

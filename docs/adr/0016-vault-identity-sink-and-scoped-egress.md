@@ -1,4 +1,4 @@
-# ADR-0013: Vault identity, off-VM sink, workspace quotas, and scoped egress
+# ADR-0016: Vault identity, off-VM sink, workspace quotas, and scoped egress
 
 - Status: Accepted; implemented in M2. The vault identity, the append-only
   off-VM sink, and the egress proxy policy and lifecycle are in the source,

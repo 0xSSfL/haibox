@@ -218,6 +218,24 @@ def test_scope_edit_reports_no_change(prepared_paths: Paths, engagement, cli_run
     assert "no change" in result.output
 
 
+def test_diff_separates_widening_from_narrowing() -> None:
+    current = Scope(allowed=["10.10.20.5"], excluded=[], allowed_ports=[443])
+    proposed = Scope(
+        allowed=["10.10.20.5", "10.10.20.6"], excluded=["10.10.20.9"], allowed_ports=[443]
+    )
+
+    diff = diff_scopes(current, proposed)
+
+    assert diff.added_allowed == ("10.10.20.6",)
+    assert diff.added_excluded == ("10.10.20.9",)
+    # An added exclusion narrows, and a removed exclusion widens; the display
+    # must not call both "added".
+    assert diff.added == ("10.10.20.6", "10.10.20.9")
+    narrowed = diff_scopes(proposed, current)
+    assert narrowed.removed_allowed == ("10.10.20.6",)
+    assert narrowed.removed_excluded == ("10.10.20.9",)
+
+
 def test_scope_diff_exits_one_when_scopes_differ(
     prepared_paths: Paths, engagement, cli_runner
 ) -> None:
@@ -238,3 +256,63 @@ def test_scope_diff_exits_zero_when_identical(
 
     assert result.exit_code == 0, result.output
     assert "no differences" in result.output
+
+
+def test_scope_diff_json_splits_widening_from_narrowing(
+    prepared_paths: Paths, engagement, cli_runner
+) -> None:
+    """`added` alone cannot say whether the change widens or narrows."""
+
+    proposed = _scope_file(
+        prepared_paths.data_dir,
+        allowed=["10.10.20.6"],
+        excluded=["10.10.20.7"],
+        allowed_ports=[443],
+    )
+
+    # --json is a root option and has to come before the subcommand.
+    result = invoke(cli_runner, prepared_paths, "--json", "scope", "diff", str(proposed))
+
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["added_allowed"] == ["10.10.20.6"]
+    assert payload["removed_allowed"] == ["10.10.20.5"]
+    assert payload["added_excluded"] == ["10.10.20.7"]
+    assert payload["removed_excluded"] == []
+
+
+def test_a_port_added_to_an_existing_allow_list_reads_as_a_widening(
+    prepared_paths: Paths, engagement, cli_runner
+) -> None:
+    """`[443]` -> `[443, 80]` allows a destination that was refused before."""
+
+    proposed = _scope_file(
+        prepared_paths.data_dir, allowed=["10.10.20.5"], allowed_ports=[443, 80]
+    )
+
+    result = invoke(cli_runner, prepared_paths, "scope", "diff", str(proposed))
+
+    assert result.exit_code == 1
+    assert "port allowed" in result.output
+    assert "restriction introduced" not in result.output
+
+
+def test_the_first_port_entry_reads_as_a_restriction(capsys) -> None:
+    """`[]` -> `[443]` refuses every destination on another port."""
+
+    from haibox.cli.scope_cmd import _report_diff
+    from haibox.scope import ScopeDiff
+
+    diff = ScopeDiff(
+        added=(),
+        removed=(),
+        added_ports=(443,),
+        removed_ports=(),
+        notes_changed=False,
+        added_allowed=("10.10.20.6",),
+    )
+
+    _report_diff(diff, had_port_list=False)
+
+    output = capsys.readouterr().out
+    assert "restriction introduced" in output

@@ -11,7 +11,7 @@ from haibox.engagement import EngagementManager
 from haibox.errors import ConfigError, EngagementError, ScopeError
 from haibox.models import Scope
 from haibox.paths import Paths
-from haibox.scope import load_scope
+from haibox.scope import compute_scope_hash, load_scope
 
 UID = 1000
 GID = 1000
@@ -240,9 +240,16 @@ def test_set_scope_updates_files_and_audit(paths: Paths) -> None:
     updated = Scope(allowed=["example.com"], allowed_ports=[80, 443], notes="updated")
     engagement = manager.set_scope("demo", updated)
 
-    assert engagement.scope == updated
-    assert load_scope(paths.scope_file("demo")) == updated
-    assert manager.load("demo").scope == updated
+    # ``set_scope`` stamps the lifecycle fields and re-derives the hash; the
+    # content the caller asked for must be preserved exactly.
+    assert engagement.scope.allowed == updated.allowed
+    assert engagement.scope.allowed_ports == updated.allowed_ports
+    assert engagement.scope.notes == updated.notes
+    assert engagement.scope.engagement_id == "demo"
+    assert engagement.scope.created_at is not None
+    assert engagement.scope_hash == compute_scope_hash(engagement.scope)
+    assert load_scope(paths.scope_file("demo")) == engagement.scope
+    assert manager.load("demo").scope == engagement.scope
     entries = AuditLog(paths.engagement_audit_file("demo")).read()
     assert any(entry["event"] == "engagement.scope_changed" for entry in entries)
 

@@ -14,7 +14,10 @@
 | [0010](0010-scoped-connectivity-profile.md) | Scoped connectivity profile for authorized external targets | Proposed; superseded by 0012 |
 | [0011](0011-gui-session-in-existing-runner.md) | Optional GUI sessions in the existing engagement runner | Proposed; prototype only |
 | [0012](0012-scoped-network-enforcement.md) | Scoped network enforcement: host boundary | Accepted; implemented in M2 |
-| [0013](0013-vault-identity-sink-and-scoped-egress.md) | Vault identity, off-VM sink, workspace quotas, scoped egress | Accepted; vault/sink/egress implemented in M2; workspace quota refused as a release blocker |
+| [0013](0013-scope-lifecycle-command-log-and-action-classes.md) | Scope lifecycle, command log, and action classes | Accepted; unit-verified |
+| [0014](0014-transcripts-findings-and-retention.md) | Transcripts, findings, usage, and retention | Accepted; unit-verified |
+| [0015](0015-image-inventory-and-delta-scan.md) | Image inventory and the scheduled delta scan gate | Accepted; unit-verified |
+| [0016](0016-vault-identity-sink-and-scoped-egress.md) | Vault identity, off-VM sink, workspace quotas, scoped egress | Accepted; vault/sink/egress implemented in M2; workspace quota refused as a release blocker |
 
 An ADR is required for any change that weakens a security invariant listed in
 `SECURITY.md`. Supersede an ADR with a new record; do not edit history.

@@ -174,8 +174,12 @@ class AuditLog:
         if not self.path.exists():
             return []
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
-        except OSError as exc:
+            # Iterate the file instead of str.splitlines(): the writer emits
+            # literal Unicode, and splitlines() also breaks on U+2028/U+2029,
+            # which would split a valid record in two.
+            with self.path.open(encoding="utf-8", newline="\n") as handle:
+                lines = list(handle)
+        except (OSError, UnicodeDecodeError) as exc:
             raise AuditError(f"cannot read audit log {self.path}: {exc}") from exc
         entries: list[dict[str, Any]] = []
         for line in lines:
@@ -192,8 +196,16 @@ class AuditLog:
             return entries[-limit:] if limit else []
         return entries
 
-    def verify(self) -> AuditVerification:
-        entries = self.read()
+    def verify(self, entries: list[dict[str, Any]] | None = None) -> AuditVerification:
+        """Verify the chain, optionally over rows the caller already read.
+
+        A caller that also *uses* the rows must pass the same list: verifying
+        one read and consuming another lets a change between them supply
+        unverified entries.
+        """
+
+        if entries is None:
+            entries = self.read()
         previous = GENESIS_HASH
         for expected_seq, entry in enumerate(entries, start=1):
             if entry.get("seq") != expected_seq:

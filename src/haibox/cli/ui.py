@@ -167,6 +167,16 @@ def confirm(question: str, *, default: bool = False) -> bool:
     return Confirm.ask(f"[haibox.prompt]{question}[/haibox.prompt]", default=default)
 
 
+def confirm_strict(question: str, *, default: bool = False) -> bool:
+    """Ask even when ``--yes`` was supplied.
+
+    Used where a global "assume yes" must not stand in for a specific human
+    decision, such as running an ``exploit``-class command (ADR-0013).
+    """
+
+    return Confirm.ask(f"[haibox.prompt]{question}[/haibox.prompt]", default=default)
+
+
 def ask(question: str, *, default: str | None = None) -> str:
     prompt = f"[haibox.prompt]{question}[/haibox.prompt]"
     if default is None:

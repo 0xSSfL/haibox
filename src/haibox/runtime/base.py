@@ -58,6 +58,10 @@ class ContainerInfo:
     created: str = ""
     network_mode: str = ""
     networks: tuple[str, ...] = ()
+    # Network name -> network ID, from the same inspect payload. The ID pins the
+    # attachment, so a network re-created under the same name between two calls
+    # is not mistaken for the one the container is on.
+    network_ids: tuple[tuple[str, str], ...] = ()
     started_at: str = ""
     health: str = ""
 
@@ -191,11 +195,21 @@ class ContainerRuntime(Protocol):
 
     def egress_network_remove(self, name: str, engagement_id: str) -> None: ...
 
-    def create_container(self, spec: ContainerSpec) -> str: ...
+    def create_container(self, spec: ContainerSpec, *, scope_hash: str = "") -> str: ...
 
     def create_egress_proxy(self, spec: EgressProxySpec) -> str: ...
 
     def create_vpn_gateway(self, spec: VpnGatewaySpec) -> str: ...
+
+    def reverify_container(self, spec: ContainerSpec, *, scope_hash: str = "") -> str:
+        """Re-check an existing runner before it is started again.
+
+        Returns the container ID that was verified, so the caller starts that
+        exact container rather than re-resolving a mutable name.  ``scope_hash``
+        is the hash of the scope the caller already validated; the adapter must
+        refuse if the scope on disk no longer hashes to it.
+        """
+        ...
 
     def start_container(self, name: str) -> None: ...
 

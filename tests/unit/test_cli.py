@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 import yaml
@@ -19,6 +20,7 @@ from haibox.audit import AuditLog
 from haibox.cli.app import main
 from haibox.errors import VpnError
 from haibox.evidence import EvidenceStore
+from haibox.images.catalog import ImageCatalog
 from haibox.paths import Paths
 from haibox.runtime.base import ExecResult
 from haibox.scope import ScopeMatcher, load_scope
@@ -320,6 +322,8 @@ def test_container_lifecycle(
     result = invoke(cli_runner, paths, "container", "start", "demo")
     assert result.exit_code == 0, result.output
     assert cli.containers["haibox-demo"].running
+    # Starting an existing runner re-checks its boundary against the bound scope.
+    assert cli.called("reverify_container")
 
     result = invoke(cli_runner, paths, "container", "stop", "demo")
     assert result.exit_code == 0, result.output
@@ -516,7 +520,14 @@ def test_image_build_verify_and_scan_use_the_runtime(
     cli: FakeRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cli.ephemeral_result = ExecResult(exit_code=0, stdout="verified\n", stderr="")
+    verify_id = UUID(int=0)
+    monkeypatch.setattr("haibox.images.verify.uuid4", lambda: verify_id)
+    boundary = f"\nhaibox-verify-{verify_id.hex}\n"
+    # Deliberately *without* the pinned versions: no catalog tool opts in to the
+    # drift assertion, so a liveness probe's output must not be checked for one.
+    # Echoing the pins here would hide accidental enforcement.
+    liveness = [f"ok {tool.name}\n" for tool in ImageCatalog().load("web-security").tools]
+    cli.ephemeral_result = ExecResult(0, boundary.join(["", *liveness, ""]), "")
 
     result = invoke(cli_runner, paths, "image", "build", "web-security")
     assert result.exit_code == 0, result.output
@@ -524,7 +535,7 @@ def test_image_build_verify_and_scan_use_the_runtime(
 
     result = invoke(cli_runner, paths, "image", "verify", "web-security")
     assert result.exit_code == 0, result.output
-    assert "verified" in result.output
+    assert "Verified" in result.output
     assert cli.called("run_ephemeral")
 
     class StubScanner:

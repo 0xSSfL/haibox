@@ -277,6 +277,28 @@ hardens trusted storage.
       filesystem, both of which need root and a host provisioning step, so they
       belong in a separately reviewed change. Until then a runner can fill the
       host disk up to the host's free space.
+      These need a root-capable Docker host: the policy loads only as root, and
+- [x] bind the scope lifecycle to the audit chain (ADR-0013);
+      *Delivered 2026-11-17:* the scope carries `authorized_by`,
+      is frozen into the engagement snapshot and recorded in the hash-chained
+      expired scope. `scope binding` reports the state and `scope bind` is the
+      explicit re-attestation path. Unit-tested; not exercised on a real
+- [x] record every executed command in a hash-chained log (ADR-0013);
+      *Delivered 2026-11-17:* `commands.jsonl` holds the redacted argv, action
+      by hash from the audit chain, and `audit verify --engagement` checks both
+      chains and every link.
+- [x] declare an action class per command, with `exploit` gated (ADR-0013);
+      *Delivered 2026-11-17:* this is the primitive M4's broker must be held to;
+      it is recorded, not merely prompted.
+- [x] check unambiguous argv targets against the scope before a command runs;
+      *Delivered 2026-11-17:* advisory by design (hostnames, stdin, config
+      files, and a tool's own resolution are out of reach); `--check-only`
+      evaluates the gate, `--skip-scope-check` is an audited opt-out. The
+      network layer remains the enforcement layer.
+- [x] measure workspace usage and prune evidence with an audit trail;
+      *Delivered 2026-11-17:* `engagement usage` measures each area and can fail
+      over a limit; `evidence prune` is a dry run unless `--apply`, and every
+      deletion is audited with id, hash, and size.
 
 **Exit criteria:** the threat-model checklist passes with enforcement enabled;
 a runner cannot reach an out-of-scope address even when the tool ignores the
@@ -310,13 +332,31 @@ scope file.
       the engagement, and re-verified from `docker inspect`; the probe runs
       inside the runner as the runner user. Plus one read-only `docker stats`
       sample and uptime from `State.StartedAt`.
+- [x] findings store and a report that is traceable end to end (ADR-0014);
+      *Delivered 2026-11-17:* `report finding add|list|status|rm` records
+      severity, status, evidence ids, and the producing command; the report
+      sorts findings by severity, marks a reference that no longer resolves,
+      and derives a capped timeline from recorded timestamps only. Rendering is
+      deterministic for fixed input.
+- [x] opt-in, redacted session transcripts (ADR-0014);
+      *Delivered 2026-11-17:* `run --transcript` and `shell --transcript`
+      record through `script`, redact host-side, store as evidence tagged
+      `transcript`, and link the command. Off by default; only the redacted
+      copy survives in the workspace. `script` inside the shipped images is
+      unverified.
+- [x] one readiness gate and a one-command start;
+      *Delivered 2026-11-17:* `preflight` aggregates environment, engagement,
+      scope binding and window, both hash chains, the stores, the image, disk,
+      and an optional workspace limit into one exit code; `up` reuses the
+      validated paths and adds no privileged option.
 - [x] backup and restore runbook for host-side state
       ([backup-restore](runbooks/backup-restore.md)), including the pre- and
       post-restore verification steps.
-- [ ] migrate secrets and audit ownership to the `haibox-vault` identity;
-      blocked on the M2 vault item. Encryption is *not* part of this: ADR-0002
-      keeps the store plaintext, so "key rotation" means ownership and
-      permission migration, not re-keying.
+- [x] migrate secrets and audit ownership to the `haibox-vault` identity;
+      *Implemented (M2, ADR-0016):* `haibox vault migrate` copies and verifies
+      each file byte for byte before removing the legacy copy. Encryption is
+      *not* part of this: ADR-0002 keeps the store plaintext, so "key rotation"
+      means ownership and permission migration, not re-keying.
 
 **Status (2026-11-17):** six of seven items are delivered with unit coverage and
 the check gate passes. The exit criterion has now been exercised end to end on
@@ -340,6 +380,8 @@ surgery.
 
 - broker service implementing `ContainerRuntime` over a narrow RPC;
 - separate AI runner image, workspace, network, and identity;
+- action classes exist and are recorded (ADR-0013); the broker must enforce a
+  ceiling with them and may never run `exploit` without human approval;
 - allowlisted operations, per-engagement quotas, and full audit;
 - scope enforcement independent of the model;
 - prompt-injection-resistant tool-output handling;
@@ -372,6 +414,12 @@ through the tunnel.
 **Goal:** reproducible distribution.
 
 - signed image builds and SBOM attestations (Cosign / in-toto);
+- tool inventories and a scheduled delta scan gate (ADR-0015, implemented
+  2026-11-17): `image inventory` derives a deterministic inventory from the
+  manifest, `image verify` attributes output per tool and can assert a pinned
+  version, and a weekly workflow rebuilds and fails only on *new*
+  HIGH/CRITICAL findings. No baseline is committed and the workflow has never
+  run; the delta logic is unit-tested;
 - lockfile committed and audited;
 - standalone binary packaging (pex / PyInstaller / RPM) and install tests;
 - semantic versioning and automated changelog generation;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import typer
@@ -20,9 +21,11 @@ from haibox.engagement import EngagementManager
 from haibox.errors import EngagementError, ValidationError
 from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
+from haibox.retention import gib, usage
 from haibox.runtime.egress_lifecycle import stop_egress_proxy
 from haibox.runtime.egress_spec import EgressProxySpec
 from haibox.scope import validate_scope
+from haibox.utils.time import parse_timestamp
 
 engagement_app = typer.Typer(help="Create and manage engagements.")
 console = Console()
@@ -62,6 +65,17 @@ def _scope(
     return validation.normalised
 
 
+def _parse_time(value: str | None, flag: str) -> datetime | None:
+    """Parse an ISO-8601 timestamp that must carry a timezone."""
+
+    if value is None:
+        return None
+    try:
+        return parse_timestamp(value)
+    except ValueError as exc:
+        raise ValidationError(f"{flag}: {exc}") from exc
+
+
 @engagement_app.command("init")
 def engagement_init(
     ctx: typer.Context,
@@ -78,6 +92,26 @@ def engagement_init(
         None, "--allowed-port", "-p", help="Allowed port. Repeat as needed."
     ),
     scope_notes: str = typer.Option("", "--scope-notes", help="Scope notes."),
+    authorized_by: str = typer.Option(
+        "",
+        "--authorized-by",
+        help="Person or role that authorised this engagement (recorded in the scope).",
+    ),
+    authorization_ref: str = typer.Option(
+        "",
+        "--authorization-ref",
+        help="Ticket, contract, or statement-of-work reference for the authorisation.",
+    ),
+    not_before: str | None = typer.Option(
+        None,
+        "--not-before",
+        help="ISO-8601 timestamp with timezone before which the scope is not valid.",
+    ),
+    expires: str | None = typer.Option(
+        None,
+        "--expires",
+        help="ISO-8601 timestamp with timezone after which the scope is not valid.",
+    ),
     image: str | None = typer.Option(None, "--image", help="Override the profile image."),
     cpus: float | None = typer.Option(None, "--cpus", help="CPU limit."),
     memory: str | None = typer.Option(None, "--memory", help="Memory limit, e.g. 4g."),
@@ -143,6 +177,8 @@ def engagement_init(
             raise ValidationError(f"invalid healthcheck: {exc}") from exc
     manager = obj.engagements()
     profile_name = profile or obj.config.defaults.profile
+    not_before_at = _parse_time(not_before, "--not-before")
+    expires_at = _parse_time(expires, "--expires")
     try:
         engagement = manager.create(
             engagement_id,
@@ -161,6 +197,10 @@ def engagement_init(
             egress_proxy=egress_proxy,
             egress_port=egress_port,
             network_mode=network,
+            authorized_by=authorized_by,
+            authorization_ref=authorization_ref,
+            not_before=not_before_at,
+            expires=expires_at,
             set_current=not no_current,
         )
     except PydanticValidationError as exc:
@@ -176,6 +216,82 @@ def engagement_init(
     console.print(f"  workspace: {obj.paths.workspace_dir(engagement.id)}")
     console.print(f"  scope:     {obj.paths.scope_file(engagement.id)}")
     console.print(f"  container: {engagement.runtime.container_name}")
+    console.print(f"  scope hash: {engagement.scope_hash}")
+
+
+@engagement_app.command("usage")
+def engagement_usage(
+    ctx: typer.Context,
+    engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
+    max_workspace_gb: float | None = typer.Option(
+        None,
+        "--max-workspace-gb",
+        help=(
+            "Exit 1 when the workspace exceeds this size. Measurement only: "
+            "HAIBOX does not enforce a disk quota."
+        ),
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON."),
+) -> None:
+    """Measure the host-side footprint of an engagement."""
+
+    obj = get_context(ctx)
+    manager = EngagementManager(obj.paths)
+    resolved = manager.resolve(engagement_id).id
+    report = usage(obj.paths, resolved)
+    workspace_bytes = next(
+        (area.bytes for area in report.areas if area.name == "workspace"), 0
+    )
+    over = max_workspace_gb is not None and gib(workspace_bytes) > max_workspace_gb
+    obj.audit(
+        "engagement.usage_checked",
+        engagement=resolved,
+        data={
+            "files": report.files,
+            "bytes": report.bytes,
+            "workspace_bytes": workspace_bytes,
+            "max_workspace_gb": max_workspace_gb,
+            "over_limit": over,
+        },
+    )
+    if json_output or obj.json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    **report.as_dict(),
+                    "workspace_gib": round(gib(workspace_bytes), 3),
+                    "max_workspace_gb": max_workspace_gb,
+                    "over_limit": over,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        table = Table(title=f"Usage for {resolved}")
+        table.add_column("Area")
+        table.add_column("Files", justify="right")
+        table.add_column("Bytes", justify="right")
+        table.add_column("GiB", justify="right")
+        for area in report.areas:
+            table.add_row(
+                escape(area.name),
+                str(area.files),
+                str(area.bytes),
+                f"{gib(area.bytes):.3f}",
+            )
+        table.add_row(
+            "total", str(report.files), str(report.bytes), f"{gib(report.bytes):.3f}"
+        )
+        console.print(table)
+        console.print(
+            "[haibox.muted]measurement only: HAIBOX does not enforce a disk quota[/haibox.muted]"
+        )
+    if over:
+        console.print(
+            f"[haibox.warn]workspace is over the {max_workspace_gb} GiB limit[/haibox.warn]"
+        )
+        raise typer.Exit(code=1)
 
 
 @engagement_app.command("list")
