@@ -188,7 +188,7 @@ Pillow, 16 in PCRE2). Every one of them is fixed upstream, and the rebuilt
 image carries the fixed packages (`python3-pillow` 13.0.0, `pcre2` 10.49), so
 no ignore file, no `--ignore-unfixed`, and no exception was needed. The
 remediation and the rejected alternatives are recorded in
-[`superpowers/poc/2026-11-12-gui-image-security.md`](superpowers/poc/2026-11-12-gui-image-security.md).
+`docs/superpowers/poc/2026-11-12-gui-image-security.md`.
 
 The image is still **experimental**: Fedora 46 is a pre-release snapshot at the
 time of the scan, so the image must be rebuilt on the stable release before it

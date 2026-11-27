@@ -7,6 +7,7 @@ IP or CIDR entry, so DNS rebinding cannot silently widen an engagement.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,7 @@ from haibox.errors import ScopeError
 from haibox.matching import (
     ParsedTarget,
     ScopeDecision,
+    ScopeRule,
     ScopeRules,
     TargetMatcher,
     exclusion_matches,
@@ -79,6 +81,29 @@ class ScopeValidation:
         return not self.errors
 
 
+def _format_host_port(rule: ScopeRule) -> str:
+    """Render a rule back to a scope entry that parses to the same target.
+
+    ``rule_from_entry`` stores the host **without** brackets, so re-emitting
+    ``host:port`` for an IPv6 literal silently changes the meaning: ``::1:443``
+    is a different address than ``[::1]`` on port 443.  Wildcard entries also
+    need care, because a bare ``*.example.com`` carries no port and would widen
+    a port-pinned entry to every port.
+
+    The round-trip invariant is that ``rule_from_entry(_format_host_port(r))``
+    yields the same ``(kind, host, port)`` as ``r``.
+    """
+
+    if rule.kind == "ip":
+        try:
+            address = ipaddress.ip_address(rule.host)
+        except ValueError:  # pragma: no cover - rule_from_entry guarantees this
+            return f"{rule.host}:{rule.port}"
+        if address.version == 6:
+            return f"[{rule.host}]:{rule.port}"
+    return f"{rule.host}:{rule.port}"
+
+
 def _normalise_entries(field: str, entries: list[str]) -> tuple[list[str], list[str], list[str]]:
     normalised: list[str] = []
     errors: list[str] = []
@@ -100,7 +125,7 @@ def _normalise_entries(field: str, entries: list[str]) -> tuple[list[str], list[
         if rule.kind == "network" and rule.network is not None:
             canonical = str(rule.network)
         elif rule.port is not None:
-            canonical = f"{canonical}:{rule.port}" if rule.kind in ("ip", "hostname") else canonical
+            canonical = _format_host_port(rule)
         normalised.append(canonical)
     return normalised, errors, warnings
 

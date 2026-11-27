@@ -13,6 +13,7 @@ enforceable at the network layer.
 from __future__ import annotations
 
 import ipaddress
+import re
 from dataclasses import dataclass
 
 from haibox.errors import ScopeError
@@ -54,8 +55,29 @@ class ScopeNetworkRules:
     unenforceable: tuple[str, ...] = ()
 
 
+_PORT_SUFFIX_RE = re.compile(r"^[0-9]+$")
+
+
 def _split_host_port(entry: str) -> tuple[str, int | None]:
-    """Split ``host:port`` for entries that carry an explicit port."""
+    """Split ``host:port`` for entries that carry an explicit port.
+
+    The split is strict: anything that is not exactly one address or host name
+    followed by ``:`` and a port in ``1..65535`` returns the entry *unsplit*.
+    ``classify_entry`` then fails to parse it and refuses the entry, which is
+    what keeps the network layer from being wider than ``ScopeMatcher``:
+
+    - A CIDR carries no port of its own.  ``ScopeMatcher`` rejects
+      ``10.0.0.0/8:443`` because it parses the whole entry as a network, so
+      splitting the port here would make enforcement wider than the scope.
+    - Trailing garbage after a bracketed host (``[::1]junk``), an empty or
+      out-of-range port (``[10.0.0.1]:``, ``[10.0.0.1]:0``), and a
+      non-numeric port (``[10.0.0.1]:abc``) are all rejected by the matcher.
+      Silently ignoring the remainder would drop the garbage *and* the port,
+      producing a rule that accepts every port — wider, and with no error at
+      all.
+
+    Digits are ASCII only, matching what the matcher accepts in practice.
+    """
 
     value = entry.strip()
     if value.startswith("["):
@@ -65,13 +87,27 @@ def _split_host_port(entry: str) -> tuple[str, int | None]:
             return value, None
         host = value[1:closing]
         rest = value[closing + 1 :]
-        if rest.startswith(":") and rest[1:].isdigit():
-            return host, int(rest[1:])
-        return host, None
+        if "/" in host:
+            return value, None
+        if not rest:
+            return host, None
+        if not rest.startswith(":"):
+            return value, None
+        port_text = rest[1:]
+        if not _PORT_SUFFIX_RE.fullmatch(port_text):
+            return value, None
+        port = int(port_text)
+        if not 1 <= port <= 65535:
+            return value, None
+        return host, port
     if value.count(":") == 1:
-        host, _, port = value.partition(":")
-        if port.isdigit() and 1 <= int(port) <= 65535:
-            return host, int(port)
+        host, _, port_text = value.partition(":")
+        if "/" in host:
+            return value, None
+        if _PORT_SUFFIX_RE.fullmatch(port_text):
+            parsed = int(port_text)
+            if 1 <= parsed <= 65535:
+                return host, parsed
     return value, None
 
 

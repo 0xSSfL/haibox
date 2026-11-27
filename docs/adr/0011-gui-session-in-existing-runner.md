@@ -315,7 +315,7 @@ until they are resolved:
 ## Verification
 
 Prototype evidence is recorded in
-[`docs/superpowers/poc/2026-11-11-xpra-gui-readiness.md`](../superpowers/poc/2026-11-11-xpra-gui-readiness.md).
+`docs/superpowers/poc/2026-11-11-xpra-gui-readiness.md`.
 
 The runtime in `src/haibox/gui/` and the gated `haibox gui` commands were
 verified against a real Docker endpoint on 2026-11-12 with the scanned GUI

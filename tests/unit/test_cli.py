@@ -21,6 +21,7 @@ from haibox.errors import VpnError
 from haibox.evidence import EvidenceStore
 from haibox.paths import Paths
 from haibox.runtime.base import ExecResult
+from haibox.scope import ScopeMatcher, load_scope
 from tests.conftest import invoke
 from tests.fakes import FakeRuntime
 
@@ -205,6 +206,105 @@ def test_engagement_init_rejects_an_invalid_id(
     )
     assert result.exit_code != 0
     assert not (paths.data_dir / "escape").exists()
+
+
+def test_engagement_init_refuses_a_scope_that_does_not_compile(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    """A create path must compile the scope, not just trim it.
+
+    ``Scope`` structural validation accepts any non-empty string, but the
+    matcher compiles entries later.  Writing an uncompilable scope would create
+    an engagement that silently denies every target.
+    """
+
+    result = invoke(
+        cli_runner,
+        paths,
+        "engagement",
+        "init",
+        "bad",
+        "--target",
+        "not a valid host!!",
+    )
+    assert result.exit_code != 0
+    assert result.exception is not None
+    assert "invalid scope" in str(result.exception)
+    assert not paths.engagement_dir("bad").exists()
+
+    # The same gap made a CIDR:port entry (which the matcher cannot evaluate)
+    # look acceptable at creation time.
+    result = invoke(
+        cli_runner,
+        paths,
+        "engagement",
+        "init",
+        "cidrport",
+        "--target",
+        "10.0.0.0/8:443",
+    )
+    assert result.exit_code != 0
+    assert not paths.engagement_dir("cidrport").exists()
+
+
+def test_engagement_init_normalises_the_scope_it_writes(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    result = invoke(
+        cli_runner,
+        paths,
+        "engagement",
+        "init",
+        "demo",
+        "--target",
+        "198.51.100.77/24",
+        "--target",
+        "198.51.100.0/24",
+        "--target",
+        "10.0.0.1:443",
+    )
+    assert result.exit_code == 0, result.output
+    written = json.loads(paths.scope_file("demo").read_text(encoding="utf-8"))
+    # Host bits cleared, duplicate dropped, port kept.
+    assert written["allowed"] == ["198.51.100.0/24", "10.0.0.1:443"]
+
+
+def test_engagement_init_writes_a_scope_that_still_matches_its_targets(
+    cli_runner: CliRunner, paths: Paths, cli: FakeRuntime
+) -> None:
+    """The written scope must authorize the targets that were asked for.
+
+    Normalising through ``validate_scope`` rewrote ``[::1]:443`` as ``::1:443``
+    (a different IPv6 address) and dropped the port from ``*.example.com:443``.
+    Checking only the JSON text would miss both, so this recompiles the file and
+    asks the matcher.
+    """
+
+    result = invoke(
+        cli_runner,
+        paths,
+        "engagement",
+        "init",
+        "v6demo",
+        "--target",
+        "[::1]:443",
+        "--target",
+        "*.example.com:443",
+        "--target",
+        "10.0.0.1:443",
+    )
+    assert result.exit_code == 0, result.output
+
+    written = json.loads(paths.scope_file("v6demo").read_text(encoding="utf-8"))
+    assert "[::1]:443" in written["allowed"]
+    assert "*.example.com:443" in written["allowed"]
+
+    matcher = ScopeMatcher(load_scope(paths.scope_file("v6demo")))
+    assert matcher.check("::1", 443).allowed
+    assert not matcher.check("::1", 80).allowed
+    assert not matcher.check("::1:443", 443).allowed  # the wrong address
+    assert matcher.check("a.example.com", 443).allowed
+    assert not matcher.check("a.example.com", 80).allowed
 
 
 def test_container_lifecycle(

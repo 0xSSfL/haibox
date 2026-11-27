@@ -1,11 +1,12 @@
 # ADR-0012: Scoped network enforcement — host boundary
 
 - Status: Accepted; implemented in M2, with three defects found in review on
-  2026-11-17 fixed (see *Defects found in review*). Enforcement is structural (no
-  route off the runner segment) plus a host-side policy the runner cannot start
-  without. Negative integration tests against a real Docker endpoint and a
-  controlled egress path remain open (see `docs/roadmap.md`).
-- Date: 2026-11-16, revised 2026-11-17
+  2026-11-17 fixed and four more found on 2026-11-26 (see *Defects found in
+  review*). Enforcement is structural (no route off the runner segment) plus a
+  host-side policy the runner cannot start without. Negative integration tests
+  against a real Docker endpoint and a controlled egress path remain open (see
+  `docs/roadmap.md`).
+- Date: 2026-11-16, revised 2026-11-17 and 2026-11-26
 - Related: ADR-0003 (scope enforcement layers), ADR-0010 (scoped connectivity
   profile), ADR-0008 (engagement network isolation), ADR-0009 (removal of the
   legacy `internal` profile)
@@ -190,6 +191,90 @@ made the enforcement claim false.
    rules, and rejects any accept rule the scope does not authorize. The
    `comment "..."` clause is stripped before matching, so a rule-shaped string
    inside a comment cannot satisfy a check.
+
+## Defects found in review (2026-11-26)
+
+4. **A CIDR entry with a port made the policy wider than the matcher.**
+   `_split_host_port()` in `policy/scope_rules.py` stripped a `:port` suffix
+   before testing for `/`, so `classify_entry("10.0.0.0/8:443")` returned an
+   `AddressRule` with `port=443` and the generator emitted
+
+       ip daddr 10.0.0.0/8 tcp dport 443 accept
+       ip daddr 10.0.0.0/8 udp dport 443 accept
+
+   while `_rule_from_entry()` in `scope.py` tests for `/` first and passes the
+   whole string to `ip_network()`, so `ScopeMatcher` raised
+   `invalid CIDR or hostname`. The network layer therefore accepted a target the
+   advisory matcher could not evaluate. **Fix:** a CIDR carries no port of its
+   own, so the suffix is left intact and both layers refuse the entry. This is
+   the same direction as defect 2: narrow the network side, never widen
+   enforcement. Regression tests now assert the directional invariant over a
+   matrix of entry shapes — the network layer may be narrower than the matcher
+   (that is how host names are refused), but it must never accept an entry the
+   matcher rejects.
+
+5. **The first fix for defect 4 was incomplete: the bracketed branch stayed
+   loose.** Guarding only the CIDR case left `_split_host_port()`'s
+   `startswith("[")` branch taking `host = value[1:closing]` and
+   `rest = value[closing + 1:]` **without validating `rest`**. Any remainder that
+   was not exactly `":" + digits` was silently ignored and the host returned with
+   `port=None`, so:
+
+   - `[10.0.0.1]/8`, `[::1]junk`, `[10.0.0.1]:`, `[10.0.0.1]:abc`, `[::1]]`
+     produced `ip daddr 10.0.0.1 accept` while `ScopeMatcher` rejected the
+     entry — the same widening as defect 4; and
+   - `[10.0.0.1]:+443` and `[::1]: 443` were split into host + **no port**
+     while the matcher pinned port 443, so the rule accepted **every port**.
+     Nothing raised, `validate_scope` reported `valid=True`, and the scope file
+     read as port-restricted. This was the worst form found: a silent
+     widening rather than a crash.
+
+   `str.isdigit()` also accepted non-ASCII digits, so `[10.0.0.1]:０` yielded
+   `port=0` while the matcher refused it. **Fix:** the split is now strict in
+   both branches. Anything that is not exactly one host followed by `:` and an
+   ASCII port in `1..65535` returns the entry unsplit, so `classify_entry()`
+   fails to parse it and refuses it. Regression tests cover each malformed
+   bracketed shape plus the valid forms, and the parity matrix includes the
+   bracket cases. A 51k-input sweep over brackets, ports, CIDRs, whitespace and
+   random fuzz found zero remaining "network accepts, matcher rejects" cases on
+   either the allowed or the excluded side.
+
+   Recorded rather than edited away because the lesson is the invariant, not the
+   patch: the first fix was written from a single example (`CIDR:port`) instead
+   of from the property, so it closed the example and left the class of bug
+   open. The property is that **entry parsing on the network side must be at
+   least as strict as `ScopeMatcher`'s, everywhere**, and it is now tested that
+   way.
+
+6. **The scope normaliser changed what an entry meant, and defect 4's fix
+   routed the create path through it.** `_normalise_entries()` rebuilt an entry
+   as `f"{host}:{port}"`, but `_rule_from_entry()` stores an IPv6 host
+   **unbracketed**. So `[::1]:443` normalised to `::1:443`, which is a
+   *different IPv6 address*: the authorized target `(::1, 443)` was denied and
+   an address that was never in scope was allowed. A port-pinned wildcard was
+   worse — `*.example.com:443` became `*.example.com`, dropping the port and
+   widening the entry to every port, with nothing raised and `validate_scope`
+   reporting `valid=True`.
+
+   The normaliser bug predates defect 4 and already affected `scope edit`, but
+   `engagement init` previously wrote the raw entry, so routing `init` through
+   `validation.normalised` (the fix for defect 3) introduced the regression on
+   the primary create path. **Fix:** `_format_host_port()` re-brackets IPv6
+   literals and keeps the port for every kind, so the round-trip invariant
+   `_rule_from_entry(_format_host_port(r)) == r` holds. Tests assert that
+   invariant over a matrix of entry shapes, and assert at the CLI level that the
+   written `scope.json`, once recompiled, still matches the targets that were
+   requested — checking the JSON text alone would have missed both cases.
+
+   The lesson is the same one as defect 5, one layer up: a normaliser is a
+   *semantics-preserving* rewrite, so it needs a round-trip property test rather
+   than examples of shapes that happen to be safe.
+
+7. **`engagement import --check` approved archives a real import rejects.**
+   `check_only` returned from `verify_archive()` before the new scope compile
+   ran, so `--check` reported success on an archive that `import` then refused.
+   **Fix:** the scope compile moved into `verify_archive()`, so verification and
+   import agree by construction.
 
 The generator and verifier are also covered by a captured `nft list table`
 listing: the ruleset was loaded with `unshare -rn nft -f` (a user namespace with

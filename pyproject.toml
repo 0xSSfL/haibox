@@ -97,6 +97,10 @@ minversion = "8.0"
 addopts = "-ra"
 testpaths = ["tests"]
 pythonpath = ["src", "."]
+# A background thread that dies on an unhandled exception is almost always a
+# real bug (the relay once raised before binding, so its test passed without
+# ever creating the socket).  Fail instead of warning.
+filterwarnings = ["error::pytest.PytestUnhandledThreadExceptionWarning"]
 markers = [
   "integration: requires a dedicated Docker context and is skipped by default",
 ]

@@ -15,7 +15,8 @@ from haibox.engagement import EngagementManager
 from haibox.errors import ScopeError
 from haibox.models import Scope
 from haibox.paths import Paths
-from haibox.scope import diff_scopes, validate_scope
+from haibox.matching import rule_from_entry
+from haibox.scope import ScopeMatcher, diff_scopes, validate_scope
 from tests.conftest import invoke
 
 
@@ -34,6 +35,63 @@ def test_validate_normalises_entries_and_drops_duplicates() -> None:
     assert result.normalised.allowed == ["10.10.20.5", "example.com"]
     assert result.normalised.excluded == ["10.10.20.9"]
     assert any("duplicates" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "[::1]:443",
+        "[2001:db8::1]:8080",
+        "[::1]",
+        "::1",
+        "10.0.0.1:443",
+        "example.com:443",
+        "*.example.com:443",
+        "*.example.com",
+        "https://10.0.0.1:8443/x",
+    ],
+)
+def test_normalisation_preserves_the_entry_it_rewrites(entry: str) -> None:
+    """Normalising must not change what the entry means.
+
+    ``rule_from_entry`` stores an IPv6 host unbracketed, so re-emitting
+    ``host:port`` turned ``[::1]:443`` into ``::1:443`` — a *different address*,
+    which denied the intended target and allowed an unauthorized one.  A
+    port-pinned wildcard was worse: ``*.example.com:443`` lost its port
+    entirely and became ``*.example.com``, widening the entry to every port.
+    """
+
+    normalised = validate_scope(
+        Scope(allowed=[entry], excluded=[], allowed_ports=[])
+    ).normalised.allowed[0]
+
+    before = rule_from_entry(entry)
+    after = rule_from_entry(normalised)
+    assert (before.kind, before.host, before.port) == (after.kind, after.host, after.port)
+
+
+def test_normalisation_keeps_an_ipv6_port_matchable() -> None:
+    """The concrete failure: the written scope must still match the target."""
+
+    normalised = validate_scope(
+        Scope(allowed=["[::1]:443"], excluded=[], allowed_ports=[])
+    ).normalised
+
+    matcher = ScopeMatcher(normalised)
+    assert matcher.check("::1", 443).allowed
+    assert not matcher.check("::1", 80).allowed
+    # ``::1:443`` is a literal IPv6 address, not port 443 on ``::1``.
+    assert not matcher.check("::1:443", 443).allowed
+
+
+def test_normalisation_keeps_a_wildcard_port_matchable() -> None:
+    normalised = validate_scope(
+        Scope(allowed=["*.example.com:443"], excluded=[], allowed_ports=[])
+    ).normalised
+
+    matcher = ScopeMatcher(normalised)
+    assert matcher.check("a.example.com", 443).allowed
+    assert not matcher.check("a.example.com", 80).allowed
 
 
 def test_validate_reports_uncompilable_entries() -> None:
