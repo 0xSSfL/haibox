@@ -162,7 +162,7 @@ def test_homepage_preserves_security_disclosures_and_reduced_motion() -> None:
 
     required_disclosures = (
         "alpha software",
-        "unresolved high/critical",
+        "unresolved high findings",
         "no external connectivity",
         "vpn routing",
         "kill switch",

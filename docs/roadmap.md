@@ -29,7 +29,7 @@ Delivered:
 
 **Exit criteria:** met: the unit suite, lint, and type checks pass locally.
 
-## M1 — First runtime validation (complete)
+## M1 — First runtime validation (complete, gate open)
 
 **Goal:** prove the source works against a real Docker endpoint.
 
@@ -47,55 +47,83 @@ Delivered:
 - [x] add the full CLI/TUI/colour/JSON/confirmation surface;
 - [x] build and scan every catalog image variant (`core`, `network-security`,
       `web-security`, `ad-security`, `osint`, `full`);
-- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian/Go dependency fixes);
+- [ ] make the Trivy HIGH/CRITICAL scan gate green (blocked on upstream Debian fixes; the 2026-11-13 Go-tool rebuild removed the 80 Go findings from `web-security`, including its three CRITICAL ones, and the 2026-11-17 rebuild propagated the rebuilt tools to `osint` and `full` and removed the Debian CRITICAL findings and the two HIGH Cargo findings — the MEDIUM and UNKNOWN Go findings remain and are tracked separately — and none of the remaining HIGH advisories has a fix in the trixie-security snapshot the catalog pins);
 - [ ] optionally repeat on the KVM VM or dedicated server.
 
 **Exit criteria:** met for runtime verification; image digest and scan reports
-are recorded in `README.md`, [`docs/image-validation.md`](image-validation.md),
-and [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
+are recorded in [`docs/image-catalog.md`](image-catalog.md),
+[`docs/image-validation.md`](image-validation.md), and
+[`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md); the
+top-level `README.md` links to the same evidence.
 Dependency remediation remains tracked as an ongoing gate blocker.
 
-Status on 2026-11-09: build, `image verify`, both integration tests, the network
+Status on 2026-11-17: build, `image verify`, both integration tests, the network
 probe, the suppression-scope check, the CLI/TUI smoke tests, and the Trivy
 vulnerability baselines for all six catalog images (`core`, `network-security`,
 `web-security`, `ad-security`, `osint`, `full`) are recorded. `haibox image scan`
-fails the release gate on dependency findings (Debian 13 base packages and pinned
-Go tool modules). All reports and digests are recorded in
+fails the release gate on dependency findings (the Debian 13 base packages; the
+Go tool findings resolved in the 2026-11-13 rebuild). All reports and digests
+are recorded in
 [`docs/image-validation.md`](image-validation.md) and
 [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md). M1
 verification tasks are complete; the remaining scan gate blocker is dependency
-remediation (newer Debian packages and newer pinned Go tool releases).
+remediation in the Debian base packages. The Go tool releases are no longer
+gate-counting: the newer upstream releases that would clear the remaining Go
+advisories are recorded as follow-ups, not as a gate blocker.
 
-The CRITICAL findings across the catalog are:
+Trivy reports no CRITICAL finding in any catalog image; Grype's severity
+mapping rates the same Debian OS advisories Critical (28 matches per image),
+which is a difference in severity mapping over the same Debian base, not
+new exposure. The four groups that carried the Trivy CRITICAL findings were
+resolved by rebuilding, not by suppressing the advisories:
 
 - `CVE-2026-118264` in `github.com/labstack/echo/v4` inside `dalfox`
-  (`v4.15.2`, fixed `4.16.1` in `web-security`, `osint`, `full`) — **resolved
-  in `web-security`** by the 2026-11-13 Go-tool rebuild; `osint` and `full`
-  still carry it until they are rebuilt on the new base;
+  (`v4.15.2`, fixed `4.16.1`) — **resolved in `web-security` by the 2026-11-13
+  Go-tool rebuild**, and in `osint` and `full` by their 2026-11-17 rebuild,
+  which inherited the rebuilt tools from `web-security`;
 - `CVE-2026-33815` and `CVE-2026-33816` in `github.com/jackc/pgx/v5` inside
-  `katana` (`v5.7.2`, fixed `5.9.0` in `web-security`, `osint`, `full`) — same
-  status as the entry above;
+  `katana` (`v5.7.2`, fixed `5.9.0`) — same status as the entry above;
 - `CVE-2019-16224`, `CVE-2019-16225`, and `CVE-2019-16227` in Debian `liblmdb0`
   (pulled into `network-security` by `knot-dnsutils` and into `ad-security` by
-  `samba-common-bin`, inherited by `full`);
+  `samba-common-bin` and `smbclient`, inherited by `full`) — **resolved on
+  2026-11-17** by
+  replacing `knot-dnsutils` with `ldnsutils` and removing
+  `samba-common-bin`/`smbclient`; the five 2019 upstream LMDB advisories have
+  no fixed version in trixie, sid, or forky, so the package chain had to go;
 - `CVE-2026-6653` in Debian `libxml2` (pulled into `ad-security` by
-  `samba-common-bin`, inherited by `full`).
+  `smbclient`, inherited by `full`) — **resolved on 2026-11-17** with the same
+  removal; the fix exists only in sid and forky.
 
-The remaining HIGH findings are concentrated in the Debian base
+The remaining HIGH findings are all Debian OS packages in the shared base
 (`python3.13`, `util-linux`, `libexpat1`, `libsqlite3-0`, `curl`,
-`libpcap0.8t64`, `libacl1`), which every catalog image inherits, and — now only
-in `osint` and `full` — in Go modules embedded by the pinned upstream tool
-releases (`golang.org/x/net`, `golang.org/x/crypto`, `echo`, `kin-openapi`,
-`x/mod`, `x/text`, `klauspost/compress`, `pgx`, `grpc`, `go-git`, `go-jose`).
-`web-security` has no Go-module findings after the 2026-11-13 rebuild. Per-image
-counts are in [`image-catalog.md`](image-catalog.md); they are analysed in
+`libpcap0.8t64`, `libacl1`, `libkrb5-3` and the rest of the Kerberos stack),
+which every catalog image inherits, plus the packages each variant adds. The
+Debian security tracker lists each of them as open in the trixie-security
+snapshot the catalog pins: 24 or 25 of the 41–43 distinct advisories per
+image are fixed only in sid or forky, which the catalog does not build from,
+and the remaining 17 or 18 have no applicable fix. The pinned
+`debian:13-slim` base alone carried 49 HIGH findings in the 2026-11-09 scan,
+and only two of them (`apt` CVE-2026-109518 and `zlib` CVE-2026-85091) had a
+trixie fix; the 2026-11-13 build already carried both fixed versions
+(`apt` 3.0.4, `zlib1g` 1:1.3.dfsg+really1.3.1-1+deb13u1), and the 2026-11-17
+rebuild inherited them. Per-image counts
+are in [`image-catalog.md`](image-catalog.md); they are analysed in
 [`vulnerability-risk-register.md`](vulnerability-risk-register.md) and are not
 suppressed.
 
-The 2026-11-13 Go-tool rebuild removed every Go-module finding from
-`web-security`: its 147 remaining HIGH findings are Debian OS packages only,
-and the Debian security tracker lists each of them as open for trixie with no
-fixed version.
+Two rebuilds cleared the Trivy CRITICAL findings. The 2026-11-13 Go-tool
+rebuild removed the three Go CRITICAL groups that the 2026-11-09 baseline
+carried (`labstack/echo/v4` in `dalfox`, `jackc/pgx/v5` in `katana`) from
+`web-security`; `osint` and `full` inherited the rebuilt tools when they were
+rebuilt on 2026-11-17. The 2026-11-17 package-removal rebuild removed the
+Debian CRITICAL groups (`liblmdb0` and `libxml2`) together with the last
+language-package findings at HIGH/CRITICAL (the `dirsearch` native Rust tree,
+which could never be built in the image).
+The MEDIUM and UNKNOWN Go findings remain and are tracked in the risk
+register; they do not count towards the gate. The six catalog images now
+report 144, 146, 145, 214, 145, and 217 HIGH findings with 0 Trivy CRITICAL
+each, all Debian packages; Grype's severity mapping still rates the same
+Debian advisories Critical (28 matches per image).
 
 ## M2 — Scope enforcement and trusted storage (current)
 
@@ -351,7 +379,7 @@ a disposable real Docker endpoint with 64 fake-runtime regressions covering the
 same paths.
 
 **Program (2026-11-12):** the GUI production program runs in
-[phases](superpowers/plans/2026-11-12-gui-production-program.md) — image
+`docs/superpowers/plans/2026-11-12-gui-production-program.md` — image
 security and vulnerability remediation first, then the production runtime in
 `src/haibox/gui/`, then the CLI, desktop compatibility, adversarial testing,
 and an independent acceptance review.

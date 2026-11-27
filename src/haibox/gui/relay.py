@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from haibox.errors import RuntimeFailure
 from haibox.gui.credentials import ensure_private_directory
 from haibox.gui.errors import GuiCredentialError, GuiRelayError
 from haibox.gui.spec import GuiSessionSpec
@@ -53,7 +54,15 @@ class GuiRelay:
     def _verify_container(self) -> None:
         """Refuse a container that is not this engagement's managed runner."""
 
-        info = self.runtime.inspect_container(self.spec.container)
+        try:
+            info = self.runtime.inspect_container(self.spec.container)
+        except RuntimeFailure as exc:
+            # The runtime reports a missing container as a ContainerError and an
+            # unreachable daemon as a RuntimeFailure; both are covered here, so
+            # the caller sees one error type from this class.
+            raise GuiRelayError(
+                f"cannot inspect container {self.spec.container!r}: {exc}"
+            ) from exc
         if not info.managed:
             raise GuiRelayError(f"container {self.spec.container!r} is not HAIBOX-managed")
         if info.engagement != self.spec.engagement_id:
@@ -73,12 +82,22 @@ class GuiRelay:
         if self.socket_path.exists() or self.socket_path.is_symlink():
             raise GuiRelayError(f"relay socket already exists: {self.socket_path}")
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        bound = False
         try:
             listener.bind(str(self.socket_path))
+            bound = True
             self.socket_path.chmod(0o600)
             listener.listen(max(2, self.spec.limits.max_connections))
         except OSError as exc:
             listener.close()
+            # bind() creates the socket inode; a failure in chmod() or listen()
+            # would otherwise leave a stale file behind that blocks the next
+            # attempt.  Only remove it when this call ran bind(): if bind()
+            # itself failed because another process won the path, that socket is
+            # not ours to delete.
+            if bound:
+                with contextlib.suppress(OSError):
+                    self.socket_path.unlink(missing_ok=True)
             raise GuiRelayError(f"cannot bind the relay socket: {exc}") from exc
         listener.settimeout(0.5)
         return listener

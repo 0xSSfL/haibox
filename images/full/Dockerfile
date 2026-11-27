@@ -22,22 +22,27 @@ ARG DNSRECON_VERSION
 ENV PIPX_HOME=/opt/pipx \
     PIPX_BIN_DIR=/usr/local/bin
 
+# knot-dnsutils, samba-common-bin, and smbclient are intentionally absent.
+# knot-dnsutils pulls liblmdb0 (three CRITICAL findings, no fixed Debian
+# version) through libknot15; samba-libs pulls libldb2 (liblmdb0) and smbclient
+# pulls libarchive13t64 (libxml2 CRITICAL CVE-2026-6653). ldnsutils replaces
+# knot-dnsutils (drill, ldns-read-zone) and Impacket, installed below, provides
+# the SMB client. The replacement and the trade-off are recorded in
+# docs/image-validation.md.
 RUN set -eux; \
     apt-get -o Acquire::Retries=5 update; \
     apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         arping \
         hping3 \
         iputils-ping \
-        knot-dnsutils \
         krb5-user \
         ldap-utils \
+        ldnsutils \
         libimage-exiftool-perl \
         libsasl2-modules-gssapi-mit \
         masscan \
         netdiscover \
         pipx \
-        samba-common-bin \
-        smbclient \
         socat \
         tcpdump \
         traceroute \

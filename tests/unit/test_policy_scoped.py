@@ -13,6 +13,7 @@ import pytest
 from haibox.errors import ScopeError
 from haibox.models import Scope
 from haibox.policy.scope_rules import classify_entry, network_rules
+from haibox.scope import ScopeMatcher
 
 
 def _scope(
@@ -95,6 +96,68 @@ class TestClassifyEntry:
     def test_garbage_is_not_enforceable(self) -> None:
         assert classify_entry("not a host") is None
 
+    def test_a_cidr_with_a_port_is_not_enforceable(self) -> None:
+        """A CIDR carries no port; ``ScopeMatcher`` rejects the whole entry.
+
+        Splitting the suffix here would make the network layer accept an entry
+        the advisory matcher cannot evaluate, i.e. wider than the scope
+        (ADR-0012).
+        """
+
+        assert classify_entry("10.0.0.0/8:443") is None
+        assert classify_entry("192.168.0.0/16:8080") is None
+        assert classify_entry("2001:db8::/32:443") is None
+        assert classify_entry("[2001:db8::/32]:443") is None
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            # Trailing junk after the bracket: the port must not be guessed.
+            "[::1]junk",
+            "[::1]]",
+            "[::1]]:443",
+            "[10.0.0.1]:443]",
+            "[10.0.0.1]]/8",
+            "[10.0.0.1]/8",
+            "[10.0.0.1]:443/",
+            "[10.0.0.1]::",
+            # Empty, zero, out-of-range, and non-numeric ports.
+            "[10.0.0.1]:",
+            "[10.0.0.1]:0",
+            "[10.0.0.1]:65536",
+            "[10.0.0.1]:99999",
+            "[10.0.0.1]:abc",
+            "[10.0.0.1]:0x1bb",
+            "[10.0.0.1]:\uff10",  # a non-ASCII digit is not a port
+            # A port the matcher accepts but this parser would drop entirely;
+            # dropping it widened the rule to every port with no error at all.
+            "[10.0.0.1]:+443",
+            "[::1]: 443",
+            "[fe80::1%eth0]:\t443",
+        ],
+    )
+    def test_a_malformed_bracketed_entry_is_not_enforceable(self, entry: str) -> None:
+        """The bracket branch must be strict, not merely trim.
+
+        Every one of these is rejected by ``ScopeMatcher``.  An earlier version
+        ignored the remainder after ``]``, so ``[10.0.0.1]:+443`` was split into
+        host ``10.0.0.1`` with **no port** while the matcher pinned port 443 —
+        the generated rule accepted every port and nothing raised.
+        """
+
+        assert classify_entry(entry) is None, entry
+
+    def test_a_well_formed_bracketed_entry_still_keeps_its_port(self) -> None:
+        """The strictness must not break the valid forms."""
+
+        assert classify_entry("[::1]:443").port == 443  # type: ignore[union-attr]
+        rule = classify_entry("[2001:db8::1]:8443")
+        assert rule is not None
+        assert rule.port == 8443
+        bare = classify_entry("[::1]")
+        assert bare is not None
+        assert bare.port is None
+
 
 class TestNetworkRules:
     def test_addresses_are_enforceable(self) -> None:
@@ -151,3 +214,75 @@ class TestNetworkRules:
         assert rules.allowed == ()
         assert rules.excluded == ()
         assert rules.allowed_ports == ()
+
+
+# ---------------------------------------------------------------------------
+# Cross-layer parity
+# ---------------------------------------------------------------------------
+
+# The network layer may be *narrower* than the advisory matcher (a host name is
+# refused at the network layer by design), but it must never be *wider*:
+# accepting an entry the matcher cannot evaluate would enforce a scope the
+# operator never authorized (ADR-0012).
+_PARITY_ENTRIES = (
+    "10.0.0.0/8:443",
+    "192.168.0.0/16:8080",
+    "2001:db8::/32:443",
+    "[2001:db8::/32]:443",
+    "10.0.0.1:443",
+    "[::1]:443",
+    "10.0.0.1",
+    "2001:db8::1",
+    "198.51.100.0/24",
+    "10.0.0.0/8",
+    "[::1]",
+    "example.com",
+    "*.example.com",
+    "example.com:443",
+    "https://10.0.0.1/x",
+    "10.0.0.1:0",
+    "not a host",
+    "10.0.0.1:99999",
+    # Bracketed forms: the branch that silently widened to every port.
+    "[::1]junk",
+    "[::1]]",
+    "[10.0.0.1]:",
+    "[10.0.0.1]:0",
+    "[10.0.0.1]:65536",
+    "[10.0.0.1]:abc",
+    "[10.0.0.1]:+443",
+    "[::1]: 443",
+    "[10.0.0.1]:443/",
+)
+
+
+def _matcher_accepts(entry: str) -> bool:
+    try:
+        ScopeMatcher(_scope(allowed=[entry]))
+    except ScopeError:
+        return False
+    return True
+
+
+def _network_accepts(entry: str) -> bool:
+    try:
+        network_rules(_scope(allowed=[entry]), reject_hostnames=True)
+    except ScopeError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("entry", _PARITY_ENTRIES)
+def test_the_network_layer_is_never_wider_than_the_matcher(entry: str) -> None:
+    if _network_accepts(entry):
+        assert _matcher_accepts(entry), (
+            f"the network layer accepts {entry!r} but the advisory matcher "
+            "rejects it, so enforcement is wider than the scope"
+        )
+
+
+@pytest.mark.parametrize("entry", _PARITY_ENTRIES)
+def test_classification_agrees_with_network_rules(entry: str) -> None:
+    """``classify_entry`` returning a rule is what makes an entry enforceable."""
+
+    assert (classify_entry(entry) is not None) == _network_accepts(entry)

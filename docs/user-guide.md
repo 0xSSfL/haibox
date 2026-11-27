@@ -439,11 +439,22 @@ report did not prove OS package coverage.
 Image definitions declare local dependencies. `haibox image build full`
 builds the declared bases in order and rejects dependency cycles;
 `--reuse-dependencies` skips an exact local tag that is already present. All
-six images build and verify. Only Web Security has a recorded Trivy scan, so the
-other variants must not be treated as vulnerability-cleared. The Web Security
-image is pinned to a Debian snapshot and a base digest. Its verification and
-scan results are recorded in [`image-validation.md`](image-validation.md),
-[`image-catalog.md`](image-catalog.md), and the top-level `README.md`.
+six images build and verify, and each has a recorded Trivy scan, so no variant
+is vulnerability-cleared. The base images are pinned to a Debian snapshot and
+a base digest. The variants are not: `ad-security`, `osint`, `full`, and
+`network-security` build `FROM` mutable local tags (`haibox/core:0.1.0` and
+`haibox/web-security:0.1.0`), and `--reuse-dependencies` reuses a tag that
+exists. Before you compare a local build with a recorded baseline, check the
+digest of every dependency named in the catalog — the digests are in
+[`image-catalog.md`](image-catalog.md) — and rebuild rather than reuse a tag
+whose digest differs. Reproducing a recorded result means more than matching
+a digest: a fresh build needs its own `image verify` run and its own scan
+against a scanner database of the same date, because the recorded baselines
+belong to the artifacts and the database of 2026-11-17. The verification and
+scan results of all six images are recorded in
+[`image-validation.md`](image-validation.md) and
+[`image-catalog.md`](image-catalog.md); the top-level `README.md` points at
+the same evidence.
 
 ---
 

@@ -20,6 +20,6 @@ tools:
   - masscan
   - netdiscover
   - arping
-  - kdig
+  - drill
   - whois
   - curl

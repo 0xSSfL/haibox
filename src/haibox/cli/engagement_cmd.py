@@ -22,6 +22,7 @@ from haibox.errors import EngagementError, ValidationError
 from haibox.models import Healthcheck, Scope
 from haibox.profiles import load_profile
 from haibox.retention import gib, usage
+from haibox.scope import validate_scope
 from haibox.utils.time import parse_timestamp
 
 engagement_app = typer.Typer(help="Create and manage engagements.")
@@ -33,9 +34,20 @@ def _scope(
     excludes: list[str] | None,
     ports: list[int] | None,
     notes: str,
+    *,
+    allow_empty: bool = False,
 ) -> Scope:
+    """Build a scope and compile it before anything is written.
+
+    ``Scope`` only trims its entries; the matcher compiles them later.  A scope
+    that loads but does not compile fails closed and silently denies every
+    target, so a create path has to compile it first (see ``validate_scope``).
+    The returned scope is the normalised form, which keeps the on-disk file
+    identical to what the matcher compiles.
+    """
+
     try:
-        return Scope(
+        scope = Scope(
             allowed=targets or [],
             excluded=excludes or [],
             allowed_ports=ports or [],
@@ -43,6 +55,12 @@ def _scope(
         )
     except PydanticValidationError as exc:
         raise ValidationError(f"invalid scope: {exc}") from exc
+    validation = validate_scope(scope, allow_empty=allow_empty)
+    if not validation.valid:
+        raise ValidationError(
+            "invalid scope: " + "; ".join(validation.errors)
+        )
+    return validation.normalised
 
 
 def _parse_time(value: str | None, flag: str) -> datetime | None:
@@ -119,7 +137,9 @@ def engagement_init(
     targets = target or []
     if not targets and not allow_empty_scope:
         raise EngagementError("at least one --target is required (or pass --allow-empty-scope)")
-    scope = _scope(targets, exclude, allowed_port, scope_notes)
+    scope = _scope(
+        targets, exclude, allowed_port, scope_notes, allow_empty=allow_empty_scope
+    )
     healthcheck: Healthcheck | None = None
     if health_cmd is not None:
         try:

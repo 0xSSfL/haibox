@@ -26,9 +26,9 @@ from typing import Any
 import yaml
 
 from haibox.audit import AuditLog
-from haibox.errors import ArchiveError, EngagementError
+from haibox.errors import ArchiveError, EngagementError, ScopeError
 from haibox.paths import Paths, validate_engagement_id
-from haibox.scope import Scope, compute_scope_hash
+from haibox.scope import Scope, compute_scope_hash, load_scope, validate_scope
 from haibox.utils.time import iso_now
 from haibox.version import __version__
 
@@ -407,6 +407,15 @@ def verify_archive(archive: Path) -> ArchiveManifest:
                 if audit_handle is None:
                     raise ArchiveError("archive is missing its audit log")
                 log_path.write_bytes(audit_handle.read())
+            # Compile the scope here, not only on the import path, so that
+            # ``import --check`` reports what a real import would do instead of
+            # approving an archive the import then rejects.
+            scope_handle = tar.extractfile("scope.json")
+            if scope_handle is None:
+                raise ArchiveError("archive is missing its scope")
+            scope_path = Path(temp_dir) / "scope.json"
+            scope_path.write_bytes(scope_handle.read())
+            _require_compilable_scope(scope_path)
             verification = AuditLog(log_path).verify()
             if manifest.audit_entries and not verification.valid:
                 raise ArchiveError(f"archive audit chain is broken: {verification.error}")
@@ -423,6 +432,26 @@ def verify_archive(archive: Path) -> ArchiveManifest:
     finally:
         tar.close()
     return manifest
+
+
+def _require_compilable_scope(scope_path: Path) -> None:
+    """Refuse an imported scope the matcher could not evaluate.
+
+    ``Scope`` structural validation only trims strings.  A scope file that
+    loads but does not compile denies every target at match time, so importing
+    one would restore an engagement whose scope reads as authorized and
+    enforces nothing.
+    """
+
+    try:
+        scope = load_scope(scope_path)
+    except ScopeError as exc:
+        raise ArchiveError(f"archive scope is unreadable: {exc}") from exc
+    validation = validate_scope(scope, allow_empty=True)
+    if not validation.valid:
+        raise ArchiveError(
+            "archive scope does not compile: " + "; ".join(validation.errors)
+        )
 
 
 def _write_member(tar: tarfile.TarFile, name: str, destination: Path) -> None:
@@ -499,6 +528,18 @@ def import_engagement(
     # scope the archived chain never bound must not start a runner under a
     # fresh `engagement.scope_changed` written by the importer.
     attested = _archived_scope_attestation(staging, manifest.engagement_id)
+
+    # An imported scope is a write path like any other: it must compile, or the
+    # restored engagement silently denies every target.  Fail before the
+    # staging directory is swapped in, so a rejected archive leaves the
+    # existing engagement untouched.  This runs even when the archive carries
+    # no attestation, because pre-binding exports import unbound but still
+    # have to compile.
+    try:
+        _require_compilable_scope(staging / "scope.json")
+    except ArchiveError:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
     previous_hash = ""
     if root.exists():

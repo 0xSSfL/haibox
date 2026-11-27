@@ -188,7 +188,7 @@ Pillow, 16 in PCRE2). Every one of them is fixed upstream, and the rebuilt
 image carries the fixed packages (`python3-pillow` 13.0.0, `pcre2` 10.49), so
 no ignore file, no `--ignore-unfixed`, and no exception was needed. The
 remediation and the rejected alternatives are recorded in
-[`superpowers/poc/2026-11-12-gui-image-security.md`](superpowers/poc/2026-11-12-gui-image-security.md).
+`docs/superpowers/poc/2026-11-12-gui-image-security.md`.
 
 The image is still **experimental**: Fedora 46 is a pre-release snapshot at the
 time of the scan, so the image must be rebuilt on the stable release before it
@@ -304,8 +304,10 @@ the Go standard library `go1.26.10` (fixed in `go1.26.11`). They are analysed
 in [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
 
 `osint` and `full` are built `FROM haibox/web-security:0.1.0`, so they inherit
-the rebuilt tools on their next build. Their recorded scan baselines predate
-this rebuild and stay stale for the Go modules until then.
+the rebuilt tools. At the time of this section their recorded scan baselines
+predated the rebuild and were stale for the Go modules; they were rebuilt with
+it on 2026-11-17, and the 2026-11-17 matrix further down this document is
+the current one.
 
 ### 2026-11-08 rebuild (Debian 13 trixie, snapshot 20261108)
 
@@ -369,6 +371,130 @@ newer Debian snapshot or package set (for the OS findings) and upstream Go
 module upgrades (for the embedded-module findings). `docs/roadmap.md` records
 this as the remaining M1 blocker.
 
+### 2026-11-17 rebuild (unfixable-package removal)
+
+| Check | Result |
+|---|---|
+| Build | Passed; `core`, `network-security`, `web-security`, `ad-security`, `osint`, `full` |
+| `image verify` | Passed for all six images (18 / 12 / 15 / 5 / 6 / 31 tools as uid/gid 65534) |
+| Trivy HIGH/CRITICAL | **FAILED (open)** — 0 CRITICAL in every image; the HIGH residue is Debian dependency debt, and none of the remaining advisories has a fix in the pinned trixie-security snapshot |
+| Trivy language-package findings (HIGH/CRITICAL) | 0 in every image (Go binaries and the `dirsearch` Rust tree) |
+| Suppressed findings | 25 secret findings removed in each of the three images that carry a scoped ignore file (Web Security, OSINT, Full); **0 vulnerability findings removed** |
+
+This rebuild removes the last Trivy CRITICAL findings from the catalog. Trivy
+reports no CRITICAL finding in any of the six images; Grype's severity
+mapping rates the same Debian OS advisories Critical (28 matches per image),
+which is a difference in the databases' severity mapping over one OS
+population, not new exposure. Two Debian packages carried every Trivy
+CRITICAL finding that came from the Debian base; the three CRITICAL findings
+in the Go binaries were separate and went with the 2026-11-13 Go-tool
+rebuild:
+
+- `liblmdb0` (CVE-2019-16224, CVE-2019-16225, CVE-2019-16227 CRITICAL, plus
+  CVE-2019-16226 and CVE-2019-16228 HIGH) was pulled by
+  `knot-dnsutils` through `libknot15`, and by `samba-common-bin` and
+  `smbclient` alike through `samba-libs` → `libldb2`. The Debian security tracker lists the five 2019
+  LMDB advisories as `open` for trixie **and** for sid and forky: upstream
+  LMDB has not shipped a fix, so no snapshot can remove them.
+- `libxml2` (CVE-2026-6653 CRITICAL, plus CVE-2026-74860, CVE-2026-86138,
+  CVE-2026-86139, CVE-2026-86140, CVE-2026-86142, CVE-2026-86143, and
+  CVE-2026-86144 as HIGH) was pulled by `smbclient` through
+  `libarchive13t64`. No fix exists in trixie; the tracker lists one in sid and
+  forky for each of them (`2.14.5+dfsg-0.1` for CVE-2026-6653,
+  `2.15.3+dfsg-1` for CVE-2026-74860, and `2.15.4+dfsg-1` for the other
+  six).
+
+The chains were removed instead of the findings being suppressed:
+
+- `network-security` and `full` replace `knot-dnsutils` with `ldnsutils`
+  (`drill`, `ldns-read-zone`, `ldns-walk`). `ldnsutils` depends only on
+  `libc6`, `libldns3t64`, `libpcap0.8t64`, and `libssl3t64`, so it pulls
+  neither `liblmdb0` nor `libxml2`. `bind9-dnsutils` is not a substitute:
+  `bind9-libs` pulls both.
+- `ad-security` and `full` drop `samba-common-bin` and `smbclient`. SMB
+  assessment is covered by Impacket, which the images already install
+  (`smbclient.py`, `net.py`). `samba-common-bin` also brought
+  `libcups2t64` (2 HIGH) and `libncurses6` (1 HIGH), which it depends on
+  directly.
+- `web-security` drops the vendored `dirsearch` native Rust tree. The optional
+  native engine needs CPython 3.14 (the image ships 3.13) and a Rust
+  toolchain (not installed), so it can never be built or loaded here. The
+  tree only contributed a `Cargo.lock` pinning `pyo3` 0.24.1
+  (GHSA-36hh-v3qg-5jq4) and `quinn-proto` 0.11.14 (GHSA-4w2j-m93h-cj5j);
+  the Python code path loads the compiled module, not these sources, and
+  `dirsearch --help` still passes in the rebuilt image.
+
+Scanned back to back with the same Trivy database, the 2026-11-09 artifacts
+and the 2026-11-17 rebuild compare as follows.
+
+| Image | 2026-11-09 artifact | 2026-11-17 rebuild | Change |
+|---|---|---|---|
+| `core` | 144 HIGH, 0 CRITICAL | 144 HIGH, 0 CRITICAL | unchanged |
+| `network-security` | 146 HIGH, 3 CRITICAL | 146 HIGH, 0 CRITICAL | −5 `liblmdb0`, +2 `ldnsutils`/`libldns3t64` |
+| `web-security` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries (2026-11-13 rebuild), −2 `pyo3`/`quinn-proto` |
+| `ad-security` | 226 HIGH, 4 CRITICAL | 214 HIGH, 0 CRITICAL | −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6` |
+| `osint` | 224 HIGH, 3 CRITICAL | 145 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries (inherited from the 2026-11-13 `web-security` rebuild, shipped in its 2026-11-17 rebuild), −2 `pyo3`/`quinn-proto` |
+| `full` | 306 HIGH, 7 CRITICAL | 217 HIGH, 0 CRITICAL | −80 Go findings in the compiled binaries (inherited from the 2026-11-13 `web-security` rebuild, shipped in the 2026-11-17 rebuild), −5 `liblmdb0`, −8 `libxml2`, −3 `libcups2t64`/`libncurses6`, −2 `pyo3`/`quinn-proto`, +2 `ldnsutils`/`libldns3t64` |
+
+The counts of the older artifacts differ from the numbers recorded in the
+2026-11-09 matrix because the Debian advisory feed grew after that scan; both
+columns above are Trivy runs of the same scanner database on the same day, so
+the difference between them is the image and not the feed.
+
+The gate remains red. Every remaining HIGH finding is a Debian OS package
+whose advisory is still `open` in the trixie-security snapshot the catalog
+pins. Per image, 41–43 distinct advisories remain: 24 or 25 of them have a fix
+in sid or forky only — releases the catalog does not build from — and the
+remaining 17 or 18 have no applicable fix. The 2026-11-17
+snapshot carries the same versions as 2026-11-08 for all 44 packages
+implicated in the remaining findings (checked in both trixie main and
+trixie-security), so a newer triage snapshot removes none of them either. The base layer is the bulk of the residue: the
+`debian:13-slim` digest carried 49 HIGH findings in the 2026-11-09 scan, of
+which only `apt` CVE-2026-109518 and `zlib` CVE-2026-85091 had a fix inside
+trixie, and the images' own package upgrade already carried both fixes.
+
+The scan gate was not made green by suppression, by `--ignore-unfixed`, or by
+a global ignore; it stays red until upstream ships the fixes or the base
+image changes. The residue and its reachability are analysed in
+[`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md).
+
+Two upstream fixes that exist but were not applied are recorded as follow-ups
+rather than silent omissions. Their severities differ, and none of the three
+counts towards the HIGH/CRITICAL gate: the `pgx/v5` advisory is **Low** in
+Trivy, the `otel/trace` advisory is **Medium** in Trivy and in Grype, and the
+Go standard-library advisory is **Unknown** in Trivy in the 2026-11-17
+database (**Medium** in the 2026-11-18 one) and **Medium** in Grype.
+`pgx/v5` can move from 5.9.0 to 5.9.2 and `otel/trace` from 1.44.0 to 1.47.0,
+and the Go builder can move from `golang:1.26` to
+`golang:1.26.11-bookworm` (`sha256:79ecd0a7157c7a4cf3b281ced8465350591bf54fedab540e75374a003e1fde7e`)
+to clear the `go1.26.10` standard-library advisory. None blocks the gate, and
+all three need a Go rebuild of the seven pinned tools.
+
+### Catalog scan and verification matrix (2026-11-17)
+
+| Check | Core | Network Security | Web Security | AD Security | OSINT | Full |
+|---|---|---|---|---|---|---|
+| Build | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 | Passed 2026-11-17 |
+| Manifest-list digest | `sha256:1809fa72…8547f2` | `sha256:c7d13703…e15dc` | `sha256:8995f15d…83d789` | `sha256:f92caeb7…7dc024` | `sha256:1204be1d…b33356` | `sha256:50da3d8a…3677ac` |
+| `image verify` | Passed (18 tools) | Passed (12 tools) | Passed (15 tools) | Passed (5 tools) | Passed (6 tools) | Passed (31 tools) |
+| Trivy HIGH/CRITICAL | 144 (144 HIGH, 0 CRIT) | 146 (146 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 214 (214 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 217 (217 HIGH, 0 CRIT) |
+| Debian OS findings | 144 (144 HIGH, 0 CRIT) | 146 (146 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 214 (214 HIGH, 0 CRIT) | 145 (145 HIGH, 0 CRIT) | 217 (217 HIGH, 0 CRIT) |
+| Language module findings (HIGH/CRITICAL) | 0 | 0 | 0 | 0 | 0 | 0 |
+| Scoped secret suppressions | 0 | 0 | 25 removed (0 remaining) | 0 | 25 removed (0 remaining) | 25 removed (0 remaining) |
+| Gate status | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) | Failed (Debian debt) |
+
+Trivy reports no CRITICAL finding in any catalog image any more, and Trivy
+reports no language-package finding at HIGH/CRITICAL in any image. Grype's
+severity mapping rates the same Debian advisory set Critical (28 matches per
+image: the eight `libcurl` advisories across three packages and CVE-2026-19445
+across the four `python3.13` packages), so the difference is the databases'
+severity mapping over the same Debian base, not new exposure. Every remaining HIGH
+finding is a Debian OS package whose advisory is open in the trixie-security
+snapshot the catalog pins, so every gate status stays open on dependency debt
+alone.
+
+The previous matrix (2026-11-09) is kept below for history.
+
 ### Catalog scan and verification matrix (2026-11-09)
 
 | Check | Core | Network Security | Web Security | AD Security | OSINT | Full |
@@ -382,10 +508,14 @@ this as the remaining M1 blocker.
 | Scoped secret suppressions | 0 | 0 | 25 removed (0 remaining) | 0 | 25 removed (0 remaining) | 25 removed (0 remaining) |
 | Gate status | Open (Debian debt) | Open (liblmdb0) | Open (Go modules) | Open (liblmdb0, libxml2) | Open (Go modules) | Open (combined) |
 
-The Web Security column of this 2026-11-09 matrix is superseded by the
-[2026-11-13 Go-tool rebuild](#2026-11-13-web-security-go-tool-rebuild):
-147 HIGH, 0 CRITICAL, and no language-module finding left. The other five
-columns are unaffected by that rebuild.
+This is the matrix as it stood on 2026-11-09, before the 2026-11-13 Web
+Security Go-tool rebuild and the 2026-11-17 rebuild. The Web Security column
+was superseded by the [2026-11-13 Go-tool rebuild](#2026-11-13-web-security-go-tool-rebuild):
+147 HIGH, 0 CRITICAL, and the two HIGH `dirsearch` Cargo findings
+(`pyo3`, `quinn-proto`) that the 2026-11-17 rebuild removed with the native
+Rust tree. The other five columns were unaffected by that rebuild. The matrix
+above is the history; the current results are in the
+[2026-11-17 matrix](#catalog-scan-and-verification-matrix-2026-11-17).
 
 All six images use the same Debian snapshot (`20261108T000000Z`) and base digest as Web Security.
 Core installs only shell, file, and network triage packages. Network Security
@@ -408,5 +538,12 @@ The previous Debian 12 image was built and scanned but is not the current
 artifact. It reported **232 HIGH/CRITICAL** vulnerability findings (22
 CRITICAL) plus 25 secret findings under `/opt/nuclei-templates`. The scoped
 suppression file removed all 25 secret findings and no vulnerability findings.
-Those package and Go-module findings remain open and are why the base moved to
-Debian 13 and the scan is not yet green.
+Those package and Go-module findings are why the base moved to Debian 13.
+The 2026-11-13 Go-tool rebuild removed the 80 Go findings from
+`web-security`, its three CRITICAL ones among them; the 2026-11-17 rebuild
+propagated the rebuilt tools to `osint` and `full` and removed the Debian
+CRITICAL findings (`liblmdb0`, `libxml2`) and the two HIGH Cargo findings.
+The catalog has no Trivy CRITICAL finding and no language-package finding at
+HIGH/CRITICAL left; the MEDIUM, LOW, and UNKNOWN Go findings remain and do
+not count towards the gate. The scan is
+still not green on the Debian HIGH residue described above.
