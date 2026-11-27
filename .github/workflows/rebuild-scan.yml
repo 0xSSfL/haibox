@@ -1,0 +1,107 @@
+name: Rebuild and scan catalog
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rebuild-scan:
+    runs-on: ubuntu-latest
+    env:
+      CATALOG_IMAGES: core network-security web-security ad-security osint full
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install HAIBOX
+        run: uv sync --locked --extra dev
+
+      - name: Create the dedicated Docker context
+        run: |
+          # Idempotent: a re-run on the same runner must not fail here.
+          docker context inspect haibox >/dev/null 2>&1 ||
+            docker context create haibox --docker "host=unix:///var/run/docker.sock"
+
+      - name: Install Trivy
+        run: |
+          archive=trivy_0.76.2_Linux-64bit.tar.gz
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/$archive" \
+            --output "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' \
+            bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf \
+            "$RUNNER_TEMP/$archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/trivy-bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/trivy-bin" trivy
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+
+      - name: Rebuild and scan each catalog image
+        shell: bash
+        run: |
+          mkdir -p scan-reports
+          for name in $CATALOG_IMAGES; do
+            uv run haibox image build "$name" --reuse-dependencies
+            ref=$(uv run python -c \
+              'import sys; from haibox.images.catalog import ImageCatalog; print(ImageCatalog().load(sys.argv[1]).image_ref)' \
+              "$name")
+            ignores=()
+            if [[ -f "images/$name/trivyignore.yaml" ]]; then
+              ignores=(--ignorefile "images/$name/trivyignore.yaml")
+            fi
+            report="scan-reports/$name.trivy.json"
+            trivy image --image-src docker --scanners vuln,secret --list-all-pkgs \
+              --timeout 30m --format json --exit-code 0 --output "$report" \
+              "${ignores[@]}" "$ref" 2> "$report.stderr"
+            # Reuse the application's own coverage rule instead of a second jq
+            # expression: a divergent copy is how the package-manager check went
+            # missing here while `image scan` enforced it.
+            if ! uv run python scripts/check-os-coverage.py "$report" "$report.stderr"; then
+              echo "::error::Trivy report lacks OS package coverage for $name"
+              exit 1
+            fi
+          done
+
+      - name: Compare with committed baselines
+        shell: bash
+        run: |
+          status=0
+          for name in $CATALOG_IMAGES; do
+            baseline=()
+            if [[ -f "images/$name/scan-baseline.json" ]]; then
+              baseline=(--baseline "images/$name/scan-baseline.json")
+            else
+              # Say plainly that the gate did nothing for this image: a green
+              # run without a baseline is not evidence of an unchanged image.
+              echo "::warning::$name has no committed baseline; the delta gate is inactive for it."
+              echo "$name: no baseline, gate inactive" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if uv run python scripts/scan-delta.py --current "scan-reports/$name.trivy.json" \
+              "${baseline[@]}" --json > "scan-reports/$name.delta.json"; then
+              continue
+            else
+              code=$?
+              if [[ "$code" -eq 1 ]]; then
+                echo "::error::New HIGH/CRITICAL findings for $name"
+              else
+                echo "::error::Could not compare scan reports for $name (exit $code)"
+              fi
+              status=1
+            fi
+          done
+          exit "$status"
+
+      - name: Publish full scan reports and deltas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: catalog-scan-reports
+          path: scan-reports/

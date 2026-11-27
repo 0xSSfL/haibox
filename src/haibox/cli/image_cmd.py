@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
+import stat
+from pathlib import Path
+
 import typer
 import yaml
 from rich import box
@@ -14,6 +19,7 @@ from haibox.cli.context import get_context
 from haibox.errors import ImageError
 from haibox.images.builder import ImageBuilder
 from haibox.images.catalog import ImageCatalog
+from haibox.images.inventory import inventory_for
 from haibox.images.scan import ImageScanner
 from haibox.images.verify import ImageVerifier
 
@@ -66,6 +72,39 @@ def image_inspect(
 
     manifest = _catalog().load(name)
     typer.echo(yaml.safe_dump(manifest.model_dump(mode="json"), sort_keys=False))
+
+
+def _write_inventory(path: Path, payload: str) -> None:
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(path, flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ImageError(f"inventory output must be a regular file: {path}")
+            os.fchmod(fd, 0o600)
+            handle.truncate(0)
+            handle.write(payload)
+    except OSError as exc:
+        raise ImageError(f"cannot write inventory to {path}: {exc}") from exc
+
+
+@image_app.command("inventory")
+def image_inventory(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="Image definition name."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON instead of YAML."),
+    output: Path | None = typer.Option(None, "--output", help="Also write the inventory as JSON."),
+) -> None:
+    """Print the pinned tool inventory for an image."""
+
+    obj = get_context(ctx)
+    inventory = inventory_for(_catalog().load(name))
+    payload = inventory.to_dict()
+    encoded = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    if output is not None:
+        _write_inventory(output, encoded)
+    obj.audit("image.inventory", data={"name": inventory.image, "digest": inventory.digest})
+    typer.echo(encoded if json_output or obj.json_output else yaml.safe_dump(payload), nl=False)
 
 
 @image_app.command("build")

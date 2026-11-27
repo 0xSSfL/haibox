@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime
+from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
@@ -49,17 +50,44 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
 
+class ActionClass(StrEnum):
+    """Declared blast radius of one command (ADR-0013).
+
+    The manual lane may run any class after an explicit confirmation; the
+    future AI broker may only run up to a configured ceiling and never
+    ``exploit`` without human approval.  The class is recorded in the command
+    log, so the claim is auditable rather than aspirational.
+    """
+
+    read_only = "read_only"
+    enumerate = "enumerate"
+    vulnerability_check = "vulnerability_check"
+    exploit = "exploit"
+
+
 class Scope(StrictModel):
     """Authorized targets for one engagement.
 
     Entries are hostnames, URLs, IP addresses, or CIDRs. Exclusions always win.
     An empty ``allowed`` list denies everything.
+
+    The lifecycle fields turn the scope into evidence rather than a mutable
+    note: they record who authorised it, under which reference, for which time
+    window, and (through ``compute_scope_hash`` in :mod:`haibox.scope`) which
+    exact content was authorised.  The hash itself is recorded in the audit
+    chain, never here: a self-hash proves nothing against a tampered file.
     """
 
     allowed: list[str] = Field(default_factory=list)
     excluded: list[str] = Field(default_factory=list)
     allowed_ports: list[int] = Field(default_factory=list)
     notes: str = ""
+    engagement_id: str = ""
+    authorized_by: str = ""
+    authorization_ref: str = ""
+    not_before: datetime | None = None
+    expires: datetime | None = None
+    created_at: datetime | None = None
 
     @field_validator("allowed", "excluded")
     @classmethod
@@ -79,6 +107,39 @@ class Scope(StrictModel):
             if not 1 <= value <= 65535:
                 raise ValueError(f"invalid port: {value}")
         return sorted(set(values))
+
+    @field_validator("engagement_id")
+    @classmethod
+    def _optional_engagement_id(cls, value: str) -> str:
+        value = value.strip()
+        if value and not _ID_RE.fullmatch(value):
+            raise ValueError("invalid engagement id in scope")
+        return value
+
+    @field_validator("authorized_by", "authorization_ref")
+    @classmethod
+    def _clean_authority(cls, value: str) -> str:
+        value = value.strip()
+        if "\n" in value or "\r" in value:
+            raise ValueError("authorisation fields must be a single line")
+        if len(value) > 200:
+            raise ValueError("authorisation fields must be at most 200 characters")
+        return value
+
+    @field_validator("not_before", "expires", "created_at")
+    @classmethod
+    def _aware_timestamp(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _window_order(self) -> Scope:
+        if self.not_before and self.expires and self.not_before >= self.expires:
+            raise ValueError("scope not_before must be earlier than expires")
+        return self
 
 
 class ResourceLimits(StrictModel):
@@ -234,6 +295,11 @@ class Engagement(StrictModel):
     image: str
     scope: Scope
     runtime: RuntimeSettings
+    # Hash of the scope snapshot and of the resolved profile, both frozen at
+    # creation.  They detect a silently edited snapshot; the authoritative
+    # copy of the scope hash lives in the hash-chained audit log.
+    scope_hash: str = ""
+    profile_hash: str = ""
     vpn_provider: str = "local"
     status: Literal["active", "archived"] = "active"
     notes: str = ""
@@ -276,6 +342,14 @@ class Engagement(StrictModel):
     def _valid_vpn_provider(cls, value: str) -> str:
         if not _NAME_RE.fullmatch(value):
             raise ValueError("invalid VPN provider name")
+        return value
+
+    @field_validator("scope_hash", "profile_hash")
+    @classmethod
+    def _optional_hash(cls, value: str) -> str:
+        value = value.strip()
+        if value and not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("hashes must be 64 lowercase hex characters or empty")
         return value
 
 
@@ -368,6 +442,31 @@ class ImageTool(StrictModel):
     name: str
     version: str
     verify: str
+    # Most ``verify`` commands are liveness probes (``command -v``, ``test -x``)
+    # and cannot print a version, so the version assertion is opt-in per tool
+    # and must be enabled only after a real ``image verify`` run showed the pin
+    # in the output.
+    verify_version: bool = False
+    source: str = ""
+    checksum: str = ""
+    licence: str = ""
+    install_path: str = ""
+
+    @field_validator("source", "checksum", "licence", "install_path")
+    @classmethod
+    def _metadata_line(cls, value: str) -> str:
+        if value.splitlines() not in ([], [value]) or "\x00" in value:
+            raise ValueError("image tool metadata must be single-line")
+        if len(value) > 1024 or value.lstrip().startswith("-"):
+            raise ValueError("invalid image tool metadata")
+        return value
+
+    @field_validator("checksum")
+    @classmethod
+    def _valid_checksum(cls, value: str) -> str:
+        if value and not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("image tool checksum must be a lowercase SHA-256 hex digest")
+        return value
 
     @field_validator("name", "version", "verify")
     @classmethod

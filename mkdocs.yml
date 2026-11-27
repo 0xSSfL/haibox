@@ -81,6 +81,9 @@ nav:
           - ADR-0010: adr/0010-scoped-connectivity-profile.md
           - ADR-0011: adr/0011-gui-session-in-existing-runner.md
           - ADR-0012: adr/0012-scoped-network-enforcement.md
+          - ADR-0013: adr/0013-scope-lifecycle-command-log-and-action-classes.md
+          - ADR-0014: adr/0014-transcripts-findings-and-retention.md
+          - ADR-0015: adr/0015-image-inventory-and-delta-scan.md
 
 copyright: "© 2026 HAIBOX contributors · Built by 0xSSfL"
 

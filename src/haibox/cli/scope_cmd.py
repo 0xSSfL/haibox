@@ -23,7 +23,15 @@ from haibox.cli.context import AppContext, get_context
 from haibox.engagement import EngagementManager
 from haibox.errors import ScopeError
 from haibox.models import Scope
-from haibox.scope import ScopeDiff, ScopeMatcher, diff_scopes, scope_to_json, validate_scope
+from haibox.scope import (
+    ScopeDiff,
+    ScopeMatcher,
+    check_scope_window,
+    compute_scope_hash,
+    diff_scopes,
+    scope_to_json,
+    validate_scope,
+)
 from haibox.utils.time import iso_now
 
 scope_app = typer.Typer(help="Inspect, validate, and edit engagement scope.")
@@ -86,20 +94,41 @@ def _report_validation(result, *, as_json: bool, subject: str) -> None:
         )
 
 
-def _report_diff(diff: ScopeDiff) -> None:
+def _report_diff(diff: ScopeDiff, *, had_port_list: bool) -> None:
     table = Table(box=box.SIMPLE_HEAD)
     table.add_column("Change")
     table.add_column("Entry")
-    for entry in diff.added:
-        table.add_row("[haibox.ok]added[/haibox.ok]", escape(entry))
-    for entry in diff.removed:
-        table.add_row("[haibox.err]removed[/haibox.err]", escape(entry))
+    # Widening and narrowing are shown separately: an added exclusion or a
+    # removed allow entry narrows the scope and must not read as "added".
+    for entry in diff.added_allowed:
+        table.add_row("[haibox.ok]allowed added[/haibox.ok]", escape(entry))
+    for entry in diff.added_excluded:
+        table.add_row("[haibox.warn]excluded added[/haibox.warn]", escape(entry))
+    for entry in diff.removed_allowed:
+        table.add_row("[haibox.err]allowed removed[/haibox.err]", escape(entry))
+    for entry in diff.removed_excluded:
+        table.add_row("[haibox.ok]excluded removed[/haibox.ok]", escape(entry))
+    # A port list is an allow-list, so its direction depends on what was there:
+    # the first entry narrows the scope, an extra entry widens the allow-list,
+    # and removing the last one widens scope back to "any port".
+    if had_port_list:
+        added_label = "[haibox.err]port allowed[/haibox.err]"
+        removed_label = "[haibox.warn]port restriction tightened[/haibox.warn]"
+    else:
+        added_label = "[haibox.ok]port restriction introduced[/haibox.ok]"
+        removed_label = "[haibox.ok]port restriction removed[/haibox.ok]"
     for port in diff.added_ports:
-        table.add_row("[haibox.ok]port added[/haibox.ok]", str(port))
+        table.add_row(added_label, str(port))
     for port in diff.removed_ports:
-        table.add_row("[haibox.err]port removed[/haibox.err]", str(port))
+        table.add_row(removed_label, str(port))
     if diff.notes_changed:
         table.add_row("[haibox.info]notes changed[/haibox.info]", "-")
+    if diff.authorized_by_changed:
+        table.add_row("[haibox.warn]authorised by changed[/haibox.warn]", "-")
+    if diff.authorization_ref_changed:
+        table.add_row("[haibox.warn]authorisation reference changed[/haibox.warn]", "-")
+    if diff.window_changed:
+        table.add_row("[haibox.warn]authorisation window changed[/haibox.warn]", "-")
     if not diff.changed:
         console.print("[haibox.muted]no differences[/haibox.muted]")
         return
@@ -185,6 +214,114 @@ def scope_validate(
         raise typer.Exit(code=1)
 
 
+@scope_app.command("binding")
+def scope_binding(
+    ctx: typer.Context,
+    engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
+) -> None:
+    """Show whether the scope file matches the hash in the audit chain.
+
+    Exits 1 when the scope is unbound, drifted, or outside its window, so the
+    check can gate a script the same way the runtime gates a container.
+    """
+
+    obj = get_context(ctx)
+    manager = EngagementManager(obj.paths)
+    resolved = _engagement_id(obj, engagement_id)
+    scope = manager.scope(resolved)
+    recorded = manager.scope_binding(resolved)
+    actual = compute_scope_hash(scope)
+    window = check_scope_window(scope)
+    bound = recorded is not None and recorded == actual
+    if obj.json_output:
+        ui.console.print_json(
+            json.dumps(
+                {
+                    "engagement": resolved,
+                    "bound": bound,
+                    "recorded_hash": recorded,
+                    "actual_hash": actual,
+                    "window_open": window.active,
+                    "window_reason": window.reason,
+                    "authorized_by": scope.authorized_by,
+                    "authorization_ref": scope.authorization_ref,
+                    "not_before": scope.not_before.isoformat() if scope.not_before else None,
+                    "expires": scope.expires.isoformat() if scope.expires else None,
+                },
+                sort_keys=True,
+            )
+        )
+    else:
+        console.print(f"engagement:   {escape(resolved)}")
+        console.print(f"recorded:     {escape(recorded or '(none: scope is not bound)')}")
+        console.print(f"actual:       {actual}")
+        console.print(f"window:       {escape(window.reason)}")
+        if scope.authorized_by:
+            console.print(f"authorised by: {escape(scope.authorized_by)}")
+        if scope.authorization_ref:
+            console.print(f"reference:    {escape(scope.authorization_ref)}")
+        if bound and window.active:
+            console.print("[haibox.ok]scope is bound and its window is open[/haibox.ok]")
+        elif not bound:
+            console.print(
+                "[haibox.err]scope is not bound to the audit chain; "
+                "review it and run 'haibox scope bind'[/haibox.err]"
+            )
+    obj.audit(
+        "scope.binding_checked",
+        engagement=resolved,
+        data={
+            "bound": bound,
+            "recorded_hash": recorded,
+            "actual_hash": actual,
+            "window_open": window.active,
+        },
+    )
+    if not bound or not window.active:
+        raise typer.Exit(code=1)
+
+
+@scope_app.command("bind")
+def scope_bind(
+    ctx: typer.Context,
+    engagement_id: str | None = typer.Argument(None, help="Engagement identifier."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt."),
+    allow_empty: bool = typer.Option(
+        False, "--allow-empty", help="Accept a scope that allows no targets."
+    ),
+) -> None:
+    """Attest the current scope file and record its hash in the audit chain.
+
+    This is the explicit re-attestation path: it never bypasses validation and
+    it refuses a file that no longer matches the frozen snapshot, so a swapped
+    scope must go through ``scope edit`` (which shows the diff) first.
+    """
+
+    obj = get_context(ctx)
+    manager = EngagementManager(obj.paths)
+    resolved = _engagement_id(obj, engagement_id)
+    current = manager.scope(resolved)
+    validation = validate_scope(current, allow_empty=allow_empty)
+    if not validation.valid:
+        _report_validation(validation, as_json=False, subject=str(obj.paths.scope_file(resolved)))
+        console.print("[haibox.err]not bound[/haibox.err]")
+        raise typer.Exit(code=1)
+    actual = compute_scope_hash(validation.normalised)
+    if manager.scope_binding(resolved) == actual:
+        console.print("[haibox.muted]scope is already bound to this hash[/haibox.muted]")
+        return
+    window = check_scope_window(validation.normalised)
+    if not yes:
+        typer.confirm(
+            f"Attest the current scope for {resolved}? Window: {window.reason}",
+            abort=True,
+        )
+    manager.set_scope(resolved, validation.normalised)
+    console.print(f"Scope bound for [bold]{resolved}[/bold] ({actual})")
+    if not window.active:
+        console.print(f"[haibox.warn]warning:[/haibox.warn] {escape(window.reason)}")
+
+
 @scope_app.command("diff")
 def scope_diff(
     ctx: typer.Context,
@@ -216,9 +353,16 @@ def scope_diff(
                     "changed": diff.changed,
                     "added": list(diff.added),
                     "removed": list(diff.removed),
+                    "added_allowed": list(diff.added_allowed),
+                    "added_excluded": list(diff.added_excluded),
+                    "removed_allowed": list(diff.removed_allowed),
+                    "removed_excluded": list(diff.removed_excluded),
                     "added_ports": list(diff.added_ports),
                     "removed_ports": list(diff.removed_ports),
                     "notes_changed": diff.notes_changed,
+                    "authorized_by_changed": diff.authorized_by_changed,
+                    "authorization_ref_changed": diff.authorization_ref_changed,
+                    "window_changed": diff.window_changed,
                     "valid": validation.valid,
                     "errors": list(validation.errors),
                 },
@@ -226,7 +370,7 @@ def scope_diff(
             )
         )
     else:
-        _report_diff(diff)
+        _report_diff(diff, had_port_list=bool(current.allowed_ports))
         for error in validation.errors:
             console.print(f"[haibox.err]error:[/haibox.err] {escape(error)}")
     if diff.changed or not validation.valid:
@@ -272,7 +416,7 @@ def scope_edit(
     if not diff.changed:
         console.print("[haibox.muted]no change[/haibox.muted]")
         return
-    _report_diff(diff)
+    _report_diff(diff, had_port_list=bool(current.allowed_ports))
     if not yes:
         typer.confirm("Freeze this scope into the engagement?", abort=True)
     manager.set_scope(resolved, validation.normalised)

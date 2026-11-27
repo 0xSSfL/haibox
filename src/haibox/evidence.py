@@ -8,13 +8,15 @@ mounted into a container.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_hex
@@ -48,6 +50,9 @@ class EvidenceEntry:
     added_at: str
     note: str = ""
     tags: list[str] = field(default_factory=list)
+    # The authorised command that produced this file, when the operator says
+    # so.  Empty is a valid state; it means the provenance is unrecorded.
+    command_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +64,7 @@ class EvidenceEntry:
             "added_at": self.added_at,
             "note": self.note,
             "tags": self.tags,
+            "command_id": self.command_id,
         }
 
     @classmethod
@@ -76,6 +82,7 @@ class EvidenceEntry:
                 added_at=str(raw["added_at"]),
                 note=str(raw.get("note", "")),
                 tags=[str(tag) for tag in raw_tags],
+                command_id=str(raw.get("command_id", "")),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise EvidenceError("invalid evidence manifest entry") from exc
@@ -86,6 +93,46 @@ class EvidenceVerification:
     valid: bool
     entries: int
     errors: list[str]
+
+
+def _unlink_quietly(path: Path | None) -> None:
+    """Unlink without masking the error that is already propagating."""
+
+    if path is None:
+        return
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def _open_without_links(path: Path) -> int:
+    """Open a regular file, refusing a symlinked component anywhere in the path.
+
+    ``O_NOFOLLOW`` only covers the final component, so a replaced parent
+    directory would still redirect an absolute open. Walking the path with
+    ``openat`` from ``/`` pins every component, and ``O_NONBLOCK`` keeps a
+    planted FIFO from blocking the host forever.
+    """
+
+    parts = Path(os.path.abspath(path)).parts  # noqa: PTH100
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open("/", directory_flags)
+    except OSError as exc:
+        raise EvidenceError(f"cannot open the filesystem root: {exc}") from exc
+    try:
+        for part in parts[1:-1]:
+            next_fd = os.open(part, directory_flags | nofollow, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        leaf_flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
+        return os.open(parts[-1], leaf_flags, dir_fd=fd)
+    except OSError as exc:
+        raise EvidenceError(
+            f"cannot open evidence source {path} without following a link: {exc}"
+        ) from exc
+    finally:
+        os.close(fd)
 
 
 class EvidenceStore:
@@ -123,16 +170,48 @@ class EvidenceStore:
         )
         temp = Path(temp_name)
         try:
-            os.fchmod(fd, 0o600)
+            # Set the mode on the temporary file: a failure after the rename
+            # would otherwise leave a replaced manifest and a raised error.
+            # Close the descriptor if the mode cannot be set, since fdopen has
+            # not taken ownership yet.
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                os.close(fd)
+                raise
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(text)
                 handle.flush()
                 os.fsync(handle.fileno())
             temp.replace(self.manifest_path)
-            self.manifest_path.chmod(0o600)
         except OSError as exc:
             temp.unlink(missing_ok=True)
             raise EvidenceError(f"cannot write evidence manifest: {exc}") from exc
+
+    @contextlib.contextmanager
+    def _locked_manifest(self) -> Iterator[dict[str, Any]]:
+        """Yield the manifest payload while holding an exclusive store lock.
+
+        The manifest is a read-modify-write document; serialising writers keeps
+        two concurrent captures from dropping one of the new entries.
+        """
+
+        self._ensure_root()
+        lock_path = self.root / ".manifest.lock"
+        if lock_path.is_symlink():
+            raise EvidenceError("evidence lock must not be a symbolic link")
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(lock_path, flags, 0o600)
+        except OSError as exc:
+            raise EvidenceError(f"cannot lock the evidence manifest: {exc}") from exc
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield self._load()
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
     def _entries(self) -> list[EvidenceEntry]:
         payload = self._load()
@@ -149,22 +228,21 @@ class EvidenceStore:
         *,
         note: str = "",
         tags: list[str] | None = None,
+        command_id: str = "",
     ) -> EvidenceEntry:
         self._ensure_root()
         source = source.expanduser()
-        if source.is_symlink():
-            raise EvidenceError("evidence source must not be a symbolic link")
+        # Validate the text of the path first, then open it component by
+        # component: resolve()/is_file() describe a state that a workspace
+        # writer can change before the open, and a replaced *parent* directory
+        # would redirect an absolute open even with O_NOFOLLOW on the leaf.
         try:
             resolved = source.resolve(strict=True)
-            # Lexical normalisation is intentional: resolving would follow the
-            # symlinks this comparison is meant to detect.
             absolute = Path(os.path.abspath(source))  # noqa: PTH100
         except OSError as exc:
             raise EvidenceError(f"cannot read evidence source {source}: {exc}") from exc
         if resolved != absolute:
             raise EvidenceError("evidence source path must not contain a symbolic link")
-        if not resolved.is_file():
-            raise EvidenceError(f"evidence source is not a regular file: {source}")
         try:
             resolved.relative_to(self.root.resolve())
         except ValueError:
@@ -178,66 +256,160 @@ class EvidenceStore:
         # also cannot be tricked into following a destination symlink.
         temp: Path | None = None
         try:
-            with resolved.open("rb") as handle:
+            source_fd = _open_without_links(resolved)
+            try:
+                info = os.fstat(source_fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise EvidenceError(
+                        f"evidence source is not a regular file: {source}"
+                    )
                 fd, temp_name = tempfile.mkstemp(
                     prefix=".evidence-", suffix=".tmp", dir=str(self.root)
                 )
                 temp = Path(temp_name)
-                with os.fdopen(fd, "wb") as destination_handle:
+                with os.fdopen(fd, "wb") as destination_handle, os.fdopen(
+                    source_fd, "rb", closefd=False
+                ) as handle:
                     shutil.copyfileobj(handle, destination_handle)
                     destination_handle.flush()
                     os.fsync(destination_handle.fileno())
+            finally:
+                os.close(source_fd)
             temp.chmod(0o400)
             digest = sha256_file(temp)
-            size = temp.stat().st_size
+        except EvidenceError:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+            raise
         except OSError as exc:
             if temp is not None:
                 temp.unlink(missing_ok=True)
             raise EvidenceError(f"cannot copy evidence: {exc}") from exc
         if temp is None:
             raise EvidenceError("cannot copy evidence")
+        return self._commit(
+            temp,
+            original_name=resolved.name,
+            digest=digest,
+            note=note,
+            tags=tags,
+            command_id=command_id,
+        )
+
+    def _commit(
+        self,
+        temp: Path,
+        *,
+        original_name: str,
+        digest: str,
+        note: str,
+        tags: Sequence[str] | None,
+        command_id: str,
+    ) -> EvidenceEntry:
+        """Move a fully written temporary file into the store and record it."""
 
         stamp = iso_now().replace("-", "").replace(":", "").replace(".", "")
         stamp = stamp[:15] + "Z"
-        safe_name = _SAFE_NAME_RE.sub("_", resolved.name)[:80] or "evidence"
-        evidence_id = ""
-        stored_name = ""
-        destination: Path | None = None
-        for _ in range(5):
-            evidence_id = f"ev-{stamp}-{digest[:8]}-{token_hex(3)}"
-            stored_name = f"{evidence_id}-{safe_name}"
-            candidate = self.root / stored_name
-            if not candidate.exists() and not candidate.is_symlink():
-                destination = candidate
-                break
-        if destination is None:
-            temp.unlink(missing_ok=True)
-            raise EvidenceError("could not allocate a unique evidence id")
+        safe_name = _SAFE_NAME_RE.sub("_", original_name)[:80] or "evidence"
 
+        # Load under an exclusive lock and before the move: two captures that
+        # both read the manifest would otherwise overwrite each other's entry,
+        # leaving a stored file unindexed. The destination name is allocated
+        # *inside* the lock for the same reason: two writers that chose the same
+        # name outside it would overwrite one stored file with the other.
         try:
-            temp.replace(destination)
-        except OSError as exc:
-            temp.unlink(missing_ok=True)
-            raise EvidenceError(f"cannot store evidence: {exc}") from exc
-
-        entry = EvidenceEntry(
-            id=evidence_id,
-            original_name=resolved.name,
-            stored_name=stored_name,
-            sha256=digest,
-            size=size,
-            added_at=iso_now(),
-            note=note,
-            tags=sorted(set(tags or [])),
-        )
-        payload = self._load()
-        payload["entries"].append(entry.to_dict())
-        try:
-            self._write(payload)
-        except EvidenceError:
-            destination.unlink(missing_ok=True)
+            holder = self._locked_manifest()
+        except BaseException:
+            _unlink_quietly(temp)
             raise
+        destination: Path | None = None
+        with holder as payload:
+            evidence_id = ""
+            stored_name = ""
+            for _ in range(5):
+                evidence_id = f"ev-{stamp}-{digest[:8]}-{token_hex(3)}"
+                stored_name = f"{evidence_id}-{safe_name}"
+                candidate = self.root / stored_name
+                if not candidate.exists() and not candidate.is_symlink():
+                    destination = candidate
+                    break
+            if destination is None:
+                _unlink_quietly(temp)
+                raise EvidenceError("could not allocate a unique evidence id")
+            committed = False
+            try:
+                temp.replace(destination)
+                entry = EvidenceEntry(
+                    id=evidence_id,
+                    original_name=original_name,
+                    stored_name=stored_name,
+                    sha256=digest,
+                    size=destination.stat().st_size,
+                    added_at=iso_now(),
+                    note=note,
+                    tags=sorted(set(tags or [])),
+                    command_id=command_id.strip(),
+                )
+                payload["entries"].append(entry.to_dict())
+                self._write(payload)
+                committed = True
+            except BaseException as exc:
+                # Catch everything, not just EvidenceError: a stored file that
+                # no manifest lists is a silently unaccounted artefact, while a
+                # missing file with a live entry is at least detectable.
+                _unlink_quietly(temp)
+                # Only roll back the stored file while the manifest does not
+                # reference it: once that write succeeded, removing it would
+                # delete a file a live entry describes.
+                if not committed:
+                    _unlink_quietly(destination)
+                if isinstance(exc, OSError):
+                    raise EvidenceError(f"cannot store evidence: {exc}") from exc
+                raise
         return entry
+
+    def add_bytes(
+        self,
+        data: bytes,
+        *,
+        original_name: str,
+        note: str = "",
+        tags: Sequence[str] | None = None,
+        command_id: str = "",
+    ) -> EvidenceEntry:
+        """Store bytes that were already read by the caller.
+
+        Used when the source is untrusted and must not be reopened: the stored
+        bytes are exactly the ones the caller inspected, so there is no second
+        read of a path the runner can swap.
+        """
+
+        self._ensure_root()
+        temp: Path | None = None
+        try:
+            fd, temp_name = tempfile.mkstemp(
+                prefix=".evidence-", suffix=".tmp", dir=str(self.root)
+            )
+            temp = Path(temp_name)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            temp.chmod(0o400)
+        except OSError as exc:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+            raise EvidenceError(f"cannot store evidence: {exc}") from exc
+        if temp is None:
+            raise EvidenceError("cannot store evidence")
+        return self._commit(
+            temp,
+            original_name=original_name,
+            digest=hashlib.sha256(data).hexdigest(),
+            note=note,
+            tags=tags,
+            command_id=command_id,
+        )
 
     def list(self) -> list[EvidenceEntry]:
         return self._entries()
@@ -342,12 +514,21 @@ class EvidenceStore:
     def remove(self, evidence_id: str) -> None:
         entry = self.get(evidence_id)
         path = self.path_for(entry)
-        try:
-            path.unlink(missing_ok=True)
-        except OSError as exc:
-            raise EvidenceError(f"cannot remove evidence file: {exc}") from exc
-        payload = self._load()
-        payload["entries"] = [
-            item for item in payload["entries"] if item.get("id") != evidence_id
-        ]
-        self._write(payload)
+        # The manifest is rewritten under the same lock as an add, so a capture
+        # that is committing cannot re-add the entry this removal drops.
+        with self._locked_manifest() as payload:
+            payload["entries"] = [
+                item for item in payload["entries"] if item.get("id") != evidence_id
+            ]
+            self._write(payload)
+            # Drop the payload after the manifest no longer references it. A
+            # failure here leaves a file nothing lists, which is recoverable;
+            # the other order destroys evidence that a failed write can no
+            # longer account for.
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise EvidenceError(
+                    f"evidence {evidence_id} was removed from the manifest but its "
+                    f"file could not be deleted: {exc}"
+                ) from exc

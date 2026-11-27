@@ -121,6 +121,7 @@ uv run haibox engagement init demo \
   --profile web-security \
   --allow-empty-scope
 
+uv run haibox preflight
 uv run haibox run -- nmap --version
 uv run haibox shell
 ```
@@ -170,9 +171,16 @@ the current engagement.
 | Show your environment | `uv run haibox info` |
 | List your engagements | `uv run haibox engagement list` |
 | Select an engagement | `uv run haibox engagement use demo` |
+| Check it is ready to run | `uv run haibox preflight` |
+| Start it and open a shell | `uv run haibox up` |
 | Open its shell | `uv run haibox shell` |
-| Run one command | `uv run haibox run -- nmap --version` |
+| Run one command | `uv run haibox run --action-class enumerate -- nmap --version` |
+| Record a session transcript | `uv run haibox shell --transcript` |
 | Show its scope | `uv run haibox scope show` |
+| Check the scope binding | `uv run haibox scope binding` |
+| Review executed commands | `uv run haibox audit commands` |
+| Record a finding | `uv run haibox report finding add "Title" --severity high` |
+| Measure disk use | `uv run haibox engagement usage` |
 | Stop its container | `uv run haibox container stop` |
 | Check stored evidence | `uv run haibox evidence verify` |
 | Back the engagement up | `uv run haibox engagement export -o /media/backup/demo.tar.gz` |
@@ -198,13 +206,13 @@ escape or a substitute for authorization**. The Docker host remains trusted.
 
 | Area | Current limitation |
 |---|---|
-| Scope | The matcher checks policy; it does not enforce target/port allowlists at the network layer under the default `isolated` profile. The opt-in `scoped` profile compiles the scope — addresses, exclusions and per-entry ports — into a per-engagement nftables table matching what `ScopeMatcher` decides, and parses/verifies the read-back listing before a runner starts. That policy has been loaded in a real kernel and read back inside `unshare -rn` and probed at packet level in `unshare -rmn`, but never against a real Docker endpoint, so network-enforced scope is not yet proven on a real host. See ADR-0012. |
+| Scope | The matcher checks policy; it does not enforce target/port allowlists at the network layer under the default `isolated` profile. The scope records who authorised it, under which reference, for which window, and is bound by hash to the hash-chained audit log; a drifted, unbound, or expired scope stops a runner from starting, and starting an existing `scoped` runner re-checks its policy (ADR-0013). `run` also refuses unambiguous out-of-scope target literals in argv, which is advisory and cannot see stdin, config files, a bare hostname, or a tool's own resolution. The opt-in `scoped` profile compiles the scope — addresses, exclusions and per-entry ports — into a per-engagement nftables table matching what `ScopeMatcher` decides, and parses/verifies the read-back listing before a runner starts. That policy has been loaded in a real kernel and read back inside `unshare -rn` and probed at packet level in `unshare -rmn`, but never against a real Docker endpoint, so network-enforced scope is not yet proven on a real host. See ADR-0012. |
 | External targets | The default runner has no internet or external DNS access. `scoped` does not change that: it removes the runner's default route too, so it reaches no external target at all — including authorized ones. Controlled external egress is open work. |
 | VPN | Profile storage and gateway lifecycle code exist, but the gateway image has not been built. Runner routing and the kill switch are not implemented. |
 | AI | The restricted Docker broker and AI adapter are not implemented. Manual use does not require AI. |
 | GUI / desktop | The `haibox gui start\|attach\|stop\|status` commands exist; `start` and `attach` refuse to run while the GUI image is experimental (`status` and `stop` still work), so there is no supported native-window feature. A Fedora 44 X11 and headless-Wayland Xpra readiness prototype is documented in [verification status](docs/verification-status.md); its disposable image is not catalog material and its scan gate stays closed (Trivy rejects Fedora as unsupported, Grype reports 4 CRITICAL and 61 HIGH), Wayland input is unverified, and no other Linux distribution is supported. The separate catalog image `haibox/gui:0.1.0` (Fedora 46) is green under the Grype fallback with 0 HIGH and 0 CRITICAL, but it is experimental: the GUI commands refuse to start or attach a session while the image is experimental, and only `status` and `stop` do anything. The prototype was re-run against real Docker on 2026-11-12: fail-closed scope and network preflight, exact network-membership checks, credential rotation and removal, and a verified session replacement that refuses to touch the runtime, the credential, or the server until the previous Xpra server is confirmed terminated. |
 | Image security | Unresolved Debian dependency vulnerabilities keep the scan gate open. Trivy reports no CRITICAL finding in any catalog image any more (Grype's severity mapping rates the same Debian advisory set Critical, which is a difference in severity mapping over the same Debian base), and none of the remaining HIGH findings has a fix in the trixie-security snapshot the catalog pins; 24 or 25 of the 41–43 distinct advisories in each image are fixed only in sid or forky, which the catalog does not build from, and the rest have no applicable fix. |
-| Secrets and records | Secrets are plaintext at rest with file permissions. Hashes and audit chains are not tamper-proof against a trusted host user or administrator. |
+| Secrets and records | Secrets are plaintext at rest with file permissions. Hashes and audit chains are not tamper-proof against a trusted host user or administrator. | Every executed command is recorded in a hash-chained command log linked to the audit chain, and transcript capture is opt-in and redacted host-side, but redaction is pattern-based and can miss an unusual credential shape. Deleting evidence is audited; it is still deletion.
 
 Use HAIBOX only on systems you own or have explicit permission to assess.
 For the full trust model and limitations, read [SECURITY.md](SECURITY.md) and

@@ -81,24 +81,40 @@ the same data as JSON for scripts.
 ### Quick start: one engagement
 
 ```bash
-# 1. Create an engagement with a frozen profile and an explicit scope.
+# 1. Create an engagement with a frozen profile, an explicit scope, and the
+#    authorisation it rests on.
 uv run haibox engagement init my-lab \
   --name "Home lab" \
   --profile web-security \
   --target 192.0.2.10 \
-  --allowed-port 443
+  --allowed-port 443 \
+  --authorized-by "Jane Operator" \
+  --authorization-ref "SOW-2026-17" \
+  --expires 2027-01-31T00:00:00Z
 
-# 2. Start the runner and open a shell.
-uv run haibox shell
+# 2. One readiness gate, then start.
+uv run haibox preflight
+uv run haibox up            # or: haibox shell
 
 # 3. Run a one-off command (everything after -- goes to the container).
-uv run haibox run -- nmap -sV 192.0.2.10
+#    The declared action class is recorded with the command.
+uv run haibox run --action-class enumerate -- nmap -sV 192.0.2.10
 
-# 4. Inspect, stop, and clean up.
+# 4. Record what you found, then build the report.
+uv run haibox report finding add "Exposed admin panel" --severity high \
+  --evidence ev-... --command-id cmd-...
+uv run haibox report build
+
+# 5. Inspect, stop, and clean up.
 uv run haibox container ps
+uv run haibox audit verify --engagement my-lab
 uv run haibox container stop
 uv run haibox engagement destroy my-lab --yes
 ```
+
+`preflight` exits 1 when anything is wrong, and names the failing check. An
+engagement created before scope binding existed is refused at runtime until you
+review it and run `haibox scope bind`.
 
 The current engagement is stored in `~/.local/share/haibox/current`. Commands
 that take an engagement id fall back to the current engagement when the argument
@@ -224,17 +240,19 @@ disabling it.
 | `version` | Print the version. |
 | `init [--force]` | Write the default configuration. |
 | `doctor [--json]` | Check directories, profiles, endpoint policy, daemon. |
+| `preflight [--engagement ID] [--json] [--min-free-gb N] [--max-workspace-gb N]` | One readiness gate: environment, engagement, scope binding and window, both hash chains, the stores, the image, and disk. Exits 1 on any failed check. |
+| `up [ID] [--profile] [--target] [--build] [--shell/--no-shell]` | Resolve or create the engagement, build the image only with `--build`, start the runner through the validated path, and open a shell. |
 | `info [--json]` | Show version, paths, Docker endpoint, profiles, images, current engagement. |
 | `tui` | Interactive menu. |
-| `shell` | Open an interactive shell in the current engagement runner. |
-| `run -- CMD...` | Run a one-off command in the runner. |
+| `shell [--action-class CLASS] [--transcript]` | Open an interactive shell in the current engagement runner. |
+| `run [--action-class CLASS] [--check-only] [--skip-scope-check] [--transcript] -- CMD...` | Run a one-off command in the runner. Target literals in argv are checked against the scope; an out-of-scope literal exits 3. `--check-only` evaluates the gate without executing. `exploit` requires an explicit confirmation. |
 | `config init/show/path` | Configuration helpers. |
 
 ### 7.2 `engagement`
 
 | Command | Purpose |
 |---|---|
-| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`. |
+| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--authorized-by`, `--authorization-ref`, `--not-before`, `--expires`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`. |
 | `list` | List engagements with status and profile. |
 | `show [ID] [--json]` | Show one engagement. |
 | `use ID` | Set the current engagement. |
@@ -243,6 +261,7 @@ disabling it.
 | `export [ID] [-o PATH] [--with-secrets]` | Write a verifiable archive and print its SHA-256. |
 | `import ARCHIVE [--as ID] [--force] [--check]` | Verify and restore; `--check` verifies only. |
 | `destroy [ID] [--force] [--yes]` | Delete the engagement and its local data. |
+| `usage [ID] [--max-workspace-gb N] [--json]` | Measure workspace, evidence, reports, and logs. Exits 1 over the limit. Measurement only: no quota is enforced. |
 
 ### 7.3 `container`
 
@@ -265,7 +284,8 @@ disabling it.
 | `list` | List image definitions, status, image reference, tool count. |
 | `inspect NAME` | Print the manifest. |
 | `build NAME [--no-cache] [--platform] [--reuse-dependencies]` | Build from the pinned manifest; local `depends_on` bases are built first unless explicitly reused. |
-| `verify NAME [--timeout]` | Run manifest verification commands as a non-root user. |
+| `verify NAME [--timeout]` | Run manifest verification commands as a non-root user, attributed per tool; a tool with `verify_version: true` also has its pinned version asserted. |
+| `inventory NAME [--json] [--output PATH]` | Print the manifest-derived tool inventory, optionally writing it to a private file. |
 | `scan NAME [--timeout]` | Run Trivy, falling back to Grype when Trivy cannot scan the image OS, with the image-local ignore file. Exits non-zero on HIGH/CRITICAL findings, scanner failure, or an uncovered report. |
 
 ### 7.5 `scope`
@@ -277,6 +297,8 @@ disabling it.
 | `validate [ID] [--file PATH] [--allow-empty]` | Compile every entry; exits non-zero on anything the matcher would reject. |
 | `diff FILE [--engagement ID]` | Compare the frozen scope with a proposed file; exits 1 when they differ. |
 | `edit [ID] [--file PATH] [--yes] [--allow-empty]` | Open an editor (or apply a file), validate, confirm, then re-freeze with an audit entry. |
+| `binding [ID] [--json]` | Show whether the scope file matches the hash recorded in the audit chain and whether its window is open. Exits 1 when it does not. |
+| `bind [ID] [--yes] [--allow-empty]` | Re-attest the current scope and record its hash in the audit chain. Refuses a file that no longer matches the frozen snapshot. |
 
 ### 7.6 `evidence`
 
@@ -286,7 +308,9 @@ disabling it.
 | `list [--tag TAG] [--engagement ID]` | List entries, optionally filtered by tag. |
 | `search [QUERY] [--tag TAG] [--contents] [--max-bytes N]` | Search id, name, note, and tags; `--contents` also scans stored bytes (capped per file, binary files skipped). |
 | `verify [--engagement ID]` | Verify every file against the manifest. |
+| `add PATH [--command-id cmd-...]` | Link the evidence to the command that produced it. |
 | `rm ID [--yes]` | Remove a file and its manifest entry. |
+| `prune --older-than DAYS [--tag TAG] [--apply] [--yes]` | List old evidence; with `--apply` delete it and audit every id, hash, and size. |
 
 ### 7.7 `secret`
 
@@ -300,10 +324,20 @@ disabling it.
 
 | Command | Purpose |
 |---|---|
-| `verify [--engagement ID]` | Verify the hash chain. |
+| `verify [--engagement ID]` | Verify the hash chain; for an engagement it also verifies the command log and every audit back-link. |
 | `tail [-n N] [--engagement ID]` | Print recent entries. |
+| `commands [-n N] [--engagement ID]` | Print recent command-log entries with the redacted argv, class, exit code, and duration. |
 
-### 7.9 `vpn`
+### 7.9 `report`
+
+| Command | Purpose |
+|---|---|
+| `build [--format md|pdf] [-o PATH]` | Write a scaffold from the snapshot, evidence, findings, commands, and audit chain. PDF needs `pandoc`. |
+| `list` | List generated reports. |
+| `finding add TITLE --severity S [--description] [--evidence ID ...] [--command-id cmd-...] [--recommendation] [--status] [--json]` | Record a finding, refusing an evidence or command id that does not resolve. |
+| `finding list [--severity] [--status] [--json]` / `finding status ID STATUS` / `finding rm ID [--yes]` | Manage findings. |
+
+### 7.10 `vpn`
 
 | Command | Purpose |
 |---|---|
@@ -316,7 +350,7 @@ disabling it.
 The VPN gateway image is not built in M1. `vpn up` fails cleanly; transparent
 routing and the kill switch are not implemented.
 
-### 7.10 `gui`
+### 7.11 `gui`
 
 | Command | Purpose |
 |---|---|
@@ -440,6 +474,20 @@ the same evidence.
   labels.
 - The scope matcher never resolves hostnames, exclusions always win, and a port
   allowlist requires a port. This makes ambiguous targets deny, not allow.
+- The scope records who authorised it, under which reference, for which window,
+  and is bound by hash to the engagement snapshot and the hash-chained audit
+  log. A drifted, unbound, or expired scope stops a runner from starting.
+- Every executed command is recorded in a hash-chained command log with its
+  redacted argv, action class, scope decision, exit code, and duration. Each
+  entry is referenced by hash from the audit chain, and `audit verify
+  --engagement` checks both.
+- `exploit`-class commands require an explicit confirmation that `--yes` does
+  not satisfy. This is the primitive a future AI broker will be held to.
+- Transcript capture is off by default and opt-in per command. The runner's
+  copy is read through a no-follow descriptor, redacted in memory, stored as
+  evidence linked to the command, and then removed from the workspace — the raw
+  transcript does not survive the session. Redaction is pattern-based, so treat
+  the stored transcript as potentially sensitive even after redaction.
 
 The isolated profile blocks host services, the host LAN, Docker bridges, public
 IPv4/IPv6, DNS, HTTP, and the metadata address. Container-to-container traffic on
@@ -491,6 +539,9 @@ against a real kernel inside a private namespace, not against Docker, and
 | `doctor` fails on Docker | `docker context ls`; the context must exist and the daemon must answer. |
 | `image build` runs out of memory | BuildKit apt layers are split; keep `GOMAXPROCS=2` and `-p=2`. Close other builds. |
 | `image scan` exits 1 | Read the table; findings are real. Check `docs/vulnerability-risk-register.md` before changing pins. |
+| `run` exits 3 without running | A target literal in argv is out of scope. Check it with `haibox scope check`; `--check-only` shows the gate result. |
+| A runner refuses to start with a scope error | The scope drifted, is unbound, or its window closed. Run `haibox scope binding`, review, then `haibox scope bind` or `haibox scope edit`. |
+| `preflight` fails on the command log or audit chain | Something edited the host data directory. Keep the files, run `haibox audit verify --engagement ID`, and do not delete the engagement. |
 | Container is removed after creation | The post-create inspection found a shape mismatch. Run with `-v` and inspect the Docker command in the audit log. |
 | `scope check` denies a valid target | The matcher does not resolve hostnames. Use an IP/CIDR, and remember exclusions win. |
 | Shell exits 127 | The image has no `/bin/bash`; the CLI falls back to `/bin/sh`. |

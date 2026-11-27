@@ -137,7 +137,7 @@ class ImageScanner:
                 error=f"trivy produced no parseable JSON report (exit {process.returncode})",
             )
 
-        coverage_problem = _trivy_coverage_problem(report, process.stderr)
+        coverage_problem = trivy_coverage_problem(report, process.stderr)
         findings = _trivy_findings(report)
         exit_problem = _trivy_exit_problem(process.returncode, findings)
         covered = coverage_problem is None and exit_problem is None
@@ -169,7 +169,7 @@ class ImageScanner:
                 error=f"grype produced no parseable JSON report (exit {process.returncode})",
             )
 
-        coverage_problem = _grype_coverage_problem(report)
+        coverage_problem = grype_coverage_problem(report)
         findings = _grype_findings(report)
         exit_problem = _grype_exit_problem(process.returncode, findings)
         covered = coverage_problem is None and exit_problem is None
@@ -232,7 +232,7 @@ def _os_label(info: Any, name_key: str, version_key: str) -> str:
     return f"{name} {version}".strip() or "unknown OS"
 
 
-def _trivy_coverage_problem(report: dict[str, Any], stderr: str) -> str | None:
+def trivy_coverage_problem(report: dict[str, Any], stderr: str) -> str | None:
     """Return why the Trivy report does not prove OS package coverage."""
     if "unsupported os" in stderr.lower():
         return "Trivy reported the image OS as unsupported"
@@ -381,7 +381,7 @@ def _grype_distro(report: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def _grype_coverage_problem(report: dict[str, Any]) -> str | None:
+def grype_coverage_problem(report: dict[str, Any]) -> str | None:
     """Return why the Grype report does not prove package coverage.
 
     Grype's JSON document does not list every scanned package. Coverage is

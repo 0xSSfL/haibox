@@ -195,9 +195,36 @@ hardens trusted storage.
       (`unshare`) or from a scripted runner, not from Docker. The same tests must
       also prove Docker's own `FORWARD`/`MASQUERADE` rules cannot accept traffic
       that `inet haibox-<id>` drops.
+- [x] bind the scope lifecycle to the audit chain (ADR-0013);
+      *Delivered 2026-11-17:* the scope carries `authorized_by`,
+      `authorization_ref`, `not_before`, `expires`, and `created_at`; its hash
+      is frozen into the engagement snapshot and recorded in the hash-chained
+      audit log; every runner-starting path refuses a drifted, unbound, or
+      expired scope. `scope binding` reports the state and `scope bind` is the
+      explicit re-attestation path. Unit-tested; not exercised on a real
+      Docker endpoint.
+- [x] record every executed command in a hash-chained log (ADR-0013);
+      *Delivered 2026-11-17:* `commands.jsonl` holds the redacted argv, action
+      class, scope decision, exit code, and duration; each entry is referenced
+      by hash from the audit chain, and `audit verify --engagement` checks both
+      chains and every link.
+- [x] declare an action class per command, with `exploit` gated (ADR-0013);
+      *Delivered 2026-11-17:* this is the primitive M4's broker must be held to;
+      it is recorded, not merely prompted.
+- [x] check unambiguous argv targets against the scope before a command runs;
+      *Delivered 2026-11-17:* advisory by design (hostnames, stdin, config
+      files, and a tool's own resolution are out of reach); `--check-only`
+      evaluates the gate, `--skip-scope-check` is an audited opt-out. The
+      network layer remains the enforcement layer.
 - [ ] create a separate `haibox-vault` identity for secrets and audit (ADR-0002);
 - [ ] add an append-only off-VM audit/evidence sink;
-- [ ] add workspace disk quotas (XFS project quotas or Docker storage-opt).
+- [x] measure workspace usage and prune evidence with an audit trail;
+      *Delivered 2026-11-17:* `engagement usage` measures each area and can fail
+      over a limit; `evidence prune` is a dry run unless `--apply`, and every
+      deletion is audited with id, hash, and size.
+- [ ] enforce workspace disk quotas (XFS project quotas or Docker storage-opt).
+      Measurement exists; enforcement needs a filesystem-level mechanism that
+      this project does not configure on the host.
 
 **Exit criteria:** the threat-model checklist passes with enforcement enabled;
 a runner cannot reach an out-of-scope address even when the tool ignores the
@@ -231,6 +258,23 @@ scope file.
       the engagement, and re-verified from `docker inspect`; the probe runs
       inside the runner as the runner user. Plus one read-only `docker stats`
       sample and uptime from `State.StartedAt`.
+- [x] findings store and a report that is traceable end to end (ADR-0014);
+      *Delivered 2026-11-17:* `report finding add|list|status|rm` records
+      severity, status, evidence ids, and the producing command; the report
+      sorts findings by severity, marks a reference that no longer resolves,
+      and derives a capped timeline from recorded timestamps only. Rendering is
+      deterministic for fixed input.
+- [x] opt-in, redacted session transcripts (ADR-0014);
+      *Delivered 2026-11-17:* `run --transcript` and `shell --transcript`
+      record through `script`, redact host-side, store as evidence tagged
+      `transcript`, and link the command. Off by default; only the redacted
+      copy survives in the workspace. `script` inside the shipped images is
+      unverified.
+- [x] one readiness gate and a one-command start;
+      *Delivered 2026-11-17:* `preflight` aggregates environment, engagement,
+      scope binding and window, both hash chains, the stores, the image, disk,
+      and an optional workspace limit into one exit code; `up` reuses the
+      validated paths and adds no privileged option.
 - [x] backup and restore runbook for host-side state
       ([backup-restore](runbooks/backup-restore.md)), including the pre- and
       post-restore verification steps.
@@ -261,6 +305,8 @@ surgery.
 
 - broker service implementing `ContainerRuntime` over a narrow RPC;
 - separate AI runner image, workspace, network, and identity;
+- action classes exist and are recorded (ADR-0013); the broker must enforce a
+  ceiling with them and may never run `exploit` without human approval;
 - allowlisted operations, per-engagement quotas, and full audit;
 - scope enforcement independent of the model;
 - prompt-injection-resistant tool-output handling;
@@ -293,6 +339,12 @@ through the tunnel.
 **Goal:** reproducible distribution.
 
 - signed image builds and SBOM attestations (Cosign / in-toto);
+- tool inventories and a scheduled delta scan gate (ADR-0015, implemented
+  2026-11-17): `image inventory` derives a deterministic inventory from the
+  manifest, `image verify` attributes output per tool and can assert a pinned
+  version, and a weekly workflow rebuilds and fails only on *new*
+  HIGH/CRITICAL findings. No baseline is committed and the workflow has never
+  run; the delta logic is unit-tested;
 - lockfile committed and audited;
 - standalone binary packaging (pex / PyInstaller / RPM) and install tests;
 - semantic versioning and automated changelog generation;

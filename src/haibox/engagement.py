@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import getpass
+import hashlib
+import json
 import os
 import shutil
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +17,7 @@ import yaml
 from pydantic import ValidationError as PydanticValidationError
 
 from haibox.audit import AuditLog
-from haibox.errors import EngagementError
+from haibox.errors import EngagementError, ScopeError
 from haibox.models import (
     Engagement,
     Healthcheck,
@@ -25,8 +28,26 @@ from haibox.models import (
 )
 from haibox.paths import Paths, validate_engagement_id
 from haibox.profiles import load_profile
-from haibox.scope import load_scope, scope_to_json
+from haibox.scope import (
+    check_scope_window,
+    compute_scope_hash,
+    load_scope,
+    scope_hash_matches,
+    scope_to_json,
+)
 from haibox.utils.time import utc_now
+
+
+def profile_hash(profile: Profile) -> str:
+    """Hash the resolved profile so the snapshot can prove what ran."""
+
+    payload = json.dumps(
+        profile.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
@@ -67,6 +88,10 @@ class EngagementManager:
         vpn_provider: str = "local",
         notes: str = "",
         healthcheck: Healthcheck | None = None,
+        authorized_by: str = "",
+        authorization_ref: str = "",
+        not_before: datetime | None = None,
+        expires: datetime | None = None,
         set_current: bool = True,
     ) -> Engagement:
         self.paths.ensure()
@@ -102,6 +127,22 @@ class EngagementManager:
             }
         )
         now = utc_now()
+        base_scope = scope or Scope()
+        # Freeze the lifecycle once, at creation.  Everything the audit chain
+        # covers is stamped here so a later edit is a new, visible scope rather
+        # than a silent widening of the original one.
+        stamped_scope = Scope.model_validate(
+            {
+                **base_scope.model_dump(),
+                "engagement_id": base_scope.engagement_id or engagement_id,
+                "created_at": base_scope.created_at or now,
+                "authorized_by": base_scope.authorized_by or authorized_by,
+                "authorization_ref": base_scope.authorization_ref or authorization_ref,
+                "not_before": base_scope.not_before or not_before,
+                "expires": base_scope.expires or expires,
+            }
+        )
+        scope_hash = compute_scope_hash(stamped_scope)
         engagement = Engagement(
             id=engagement_id,
             name=(name or engagement_id).strip(),
@@ -110,7 +151,9 @@ class EngagementManager:
             owner=getpass.getuser(),
             profile=profile.name,
             image=image or profile.image,
-            scope=scope or Scope(),
+            scope=stamped_scope,
+            scope_hash=scope_hash,
+            profile_hash=profile_hash(profile),
             runtime=RuntimeSettings(
                 container_name=f"haibox-{engagement_id}",
                 network_name=network_name,
@@ -141,8 +184,10 @@ class EngagementManager:
                 {
                     "name": engagement.name,
                     "profile": engagement.profile,
+                    "profile_hash": engagement.profile_hash,
                     "image": engagement.image,
                     "scope": engagement.scope.model_dump(mode="json"),
+                    "scope_hash": engagement.scope_hash,
                     "network": engagement.runtime.network_mode,
                 },
             )
@@ -201,12 +246,98 @@ class EngagementManager:
         if not isinstance(raw, dict):
             raise EngagementError(f"engagement file is not a mapping: {path}")
         try:
-            return Engagement.model_validate(raw)
+            engagement = Engagement.model_validate(raw)
         except PydanticValidationError as exc:
             raise EngagementError(f"invalid engagement {engagement_id}: {exc}") from exc
+        if engagement.scope_hash and not scope_hash_matches(
+            engagement.scope, engagement.scope_hash
+        ):
+            raise EngagementError(
+                f"engagement {engagement_id} has a scope snapshot that no longer matches "
+                "its frozen hash; restore the file from an archive or re-attest it"
+            )
+        return engagement
 
     def scope(self, engagement_id: str) -> Scope:
-        return load_scope(self.paths.scope_file(engagement_id))
+        engagement = self.load(engagement_id)
+        scope = load_scope(self.paths.scope_file(engagement_id))
+        if engagement.scope_hash:
+            matches = scope_hash_matches(scope, engagement.scope_hash)
+        else:
+            # Legacy engagement: no frozen hash, but the snapshot still holds the
+            # scope that was created.  Compare against it rather than trusting
+            # whatever the mounted file currently says.
+            matches = compute_scope_hash(scope) == compute_scope_hash(engagement.scope)
+        if not matches:
+            raise ScopeError(
+                f"the mounted scope file for {engagement_id} differs from the frozen "
+                "snapshot; run 'haibox scope bind' only after reviewing the difference"
+            )
+        return scope
+
+    def scope_binding(self, engagement_id: str) -> str | None:
+        """Return the scope hash recorded in the engagement's audit chain.
+
+        ``None`` means the engagement predates binding, which the runtime treats
+        as a failure rather than as permission.
+        """
+
+        log = AuditLog(self.paths.engagement_audit_file(engagement_id))
+        verification = log.verify()
+        if not verification.valid:
+            raise ScopeError(
+                f"the audit chain for {engagement_id} is broken "
+                f"({verification.error}); the scope cannot be trusted"
+            )
+        recorded: str | None = None
+        for entry in log.read():
+            if entry.get("event") not in ("engagement.created", "engagement.scope_changed"):
+                continue
+            if entry.get("engagement") != engagement_id:
+                continue
+            data = entry.get("data")
+            if not isinstance(data, dict):
+                continue
+            value = data.get("scope_hash")
+            if isinstance(value, str) and value:
+                recorded = value
+        return recorded
+
+    def require_active_scope(
+        self, engagement_id: str, *, now: datetime | None = None
+    ) -> Scope:
+        """Return the scope or refuse, fail closed.
+
+        Used by every path that can start or drive a runner: the scope file
+        must match the frozen snapshot, must match the hash in the audit chain,
+        and its authorisation window must be open.  Read-only commands (report,
+        export) deliberately do not call this, so evidence stays reachable
+        after the engagement window closes.
+        """
+
+        engagement = self.load(engagement_id)
+        scope = self.scope(engagement_id)
+        window = check_scope_window(scope, now)
+        if not window.active:
+            raise ScopeError(f"refusing to use engagement {engagement_id}: {window.reason}")
+        if not engagement.scope_hash:
+            raise ScopeError(
+                f"engagement {engagement_id} has no frozen scope hash; "
+                "attest the current scope with 'haibox scope bind'"
+            )
+        recorded = self.scope_binding(engagement_id)
+        actual = compute_scope_hash(scope)
+        if recorded is None:
+            raise ScopeError(
+                f"engagement {engagement_id} has no scope hash in its audit chain; "
+                "attest the current scope with 'haibox scope bind'"
+            )
+        if recorded != actual:
+            raise ScopeError(
+                f"the scope for {engagement_id} does not match the hash recorded in "
+                "the audit chain; review it with 'haibox scope diff' before re-attesting"
+            )
+        return scope
 
     def list(self) -> list[Engagement]:
         if not self.paths.engagements_dir.is_dir():
@@ -280,13 +411,27 @@ class EngagementManager:
 
     def set_scope(self, engagement_id: str, scope: Scope) -> Engagement:
         engagement = self.load(engagement_id)
-        engagement.scope = scope
+        stamped = Scope.model_validate(
+            {
+                **scope.model_dump(),
+                "engagement_id": scope.engagement_id or engagement_id,
+                "created_at": scope.created_at or engagement.created_at,
+            }
+        )
+        engagement.scope = stamped
+        engagement.scope_hash = compute_scope_hash(stamped)
         self.save(engagement)
-        _atomic_write(self.paths.scope_file(engagement_id), scope_to_json(scope), 0o600)
+        _atomic_write(self.paths.scope_file(engagement_id), scope_to_json(stamped), 0o600)
+        window = check_scope_window(stamped)
         self._audit(
             engagement_id,
             "engagement.scope_changed",
-            {"scope": scope.model_dump(mode="json")},
+            {
+                "scope": stamped.model_dump(mode="json"),
+                "scope_hash": engagement.scope_hash,
+                "window_open": window.active,
+                "window_reason": window.reason,
+            },
         )
         return engagement
 

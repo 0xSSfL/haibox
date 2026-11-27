@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from haibox.cli.gui_cmd import GuiNotEnabled, gui_enabled
 from haibox.engagement import EngagementManager
+from haibox.errors import ScopeError
 from haibox.gui.errors import GuiPreflightError
 from haibox.models import Scope
 from haibox.runtime.base import ContainerInfo, ExecResult
@@ -89,6 +90,37 @@ def test_gui_gate_refuses_without_an_image_definition(
 
     assert enabled is False
     assert "unavailable" in reason
+
+
+@pytest.mark.parametrize("command", ["start", "attach"])
+def test_an_enabled_gui_still_requires_a_bound_scope(
+    cli_runner: CliRunner,
+    paths,
+    cli,
+    gui_catalog: Path,
+    command: str,
+) -> None:
+    """Promoting the image must not skip the lifecycle check on a runner path."""
+
+    _write_gui_manifest(gui_catalog, "active")
+    paths.ensure()
+    EngagementManager(paths).create(
+        "demo", name="Demo", scope=Scope(allowed=["10.10.20.5"]), uid=1000, gid=1000
+    )
+    # Simulate a pre-binding engagement: the snapshot hash is empty, so the
+    # scope cannot be attested without an explicit `scope bind`.
+    raw = yaml.safe_load(paths.engagement_file("demo").read_text(encoding="utf-8"))
+    raw["scope_hash"] = ""
+    paths.engagement_file("demo").write_text(
+        yaml.safe_dump(raw, sort_keys=False), encoding="utf-8"
+    )
+
+    result = invoke(cli_runner, paths, "gui", command, "demo")
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ScopeError)
+    assert "scope bind" in str(result.exception)
+    assert not cli.called("create_container")
 
 
 def test_gui_commands_are_listed(

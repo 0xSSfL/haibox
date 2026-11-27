@@ -13,7 +13,7 @@ import subprocess
 from collections.abc import Callable
 from typing import Any
 
-from haibox.errors import ContainerError, RuntimeFailure
+from haibox.errors import ContainerError, RuntimeFailure, ScopeError
 from haibox.models import DockerSettings, NetworkProfile, Scope
 from haibox.policy.nftables import NftablesPolicy
 from haibox.policy.scope_rules import network_rules
@@ -29,7 +29,7 @@ from haibox.runtime.base import (
 from haibox.runtime.process import CommandRunner, ProcessResult, SubprocessRunner
 from haibox.runtime.spec import ContainerSpec
 from haibox.runtime.vpn_spec import VpnGatewaySpec
-from haibox.scope import load_scope
+from haibox.scope import compute_scope_hash, load_scope
 from haibox.utils.redact import redact_args, redact_text
 
 _NAME_RE = re.compile(r"^haibox-[a-z0-9][a-z0-9-]{0,61}$")
@@ -463,7 +463,7 @@ class DockerCli:
             )
         return info
 
-    def create_container(self, spec: ContainerSpec) -> str:
+    def create_container(self, spec: ContainerSpec, *, scope_hash: str = "") -> str:
         if self.inspect_container_optional(spec.name) is not None:
             raise ContainerError(f"container already exists: {spec.name}")
         engagement_id = spec.labels["haibox.engagement"]
@@ -475,7 +475,7 @@ class DockerCli:
             "isolated" if spec.network_profile == "none" else spec.network_profile
         )
         scoped_scope = (
-            self._scoped_scope(spec)
+            self._scoped_scope(spec, scope_hash)
             if network_profile == "scoped" and spec.network != "none"
             else None
         )
@@ -498,7 +498,7 @@ class DockerCli:
         return container_id
 
     @staticmethod
-    def _scoped_scope(spec: ContainerSpec) -> Scope:
+    def _scoped_scope(spec: ContainerSpec, scope_hash: str = "") -> Scope:
         """Load the scope and refuse one the network layer cannot enforce.
 
         A host name is resolved at scan time, so an address-based policy cannot
@@ -509,6 +509,11 @@ class DockerCli:
         """
 
         scope = load_scope(spec.scope_file)
+        if scope_hash and compute_scope_hash(scope) != scope_hash:
+            raise ScopeError(
+                "the scope file changed after it was validated; refusing to "
+                "apply a policy for a scope the engagement did not attest"
+            )
         network_rules(scope, reject_hostnames=True)
         return scope
 
@@ -586,6 +591,17 @@ class DockerCli:
             if isinstance(networks_raw, dict)
             else ()
         )
+        network_ids = (
+            tuple(
+                sorted(
+                    (str(name), str(entry.get("NetworkID", "")))
+                    for name, entry in networks_raw.items()
+                    if isinstance(entry, dict)
+                )
+            )
+            if isinstance(networks_raw, dict)
+            else ()
+        )
         return ContainerInfo(
             id=str(raw.get("Id", "")),
             name=str(raw.get("Name", "")).lstrip("/"),
@@ -596,6 +612,7 @@ class DockerCli:
             created=str(raw.get("Created", "")),
             network_mode=str(host.get("NetworkMode", "")),
             networks=networks,
+            network_ids=network_ids,
             started_at=str(state.get("StartedAt", "")),
             health=str((state.get("Health") or {}).get("Status", ""))
             if isinstance(state.get("Health"), dict)
@@ -824,6 +841,62 @@ class DockerCli:
                 "created VPN gateway failed the security verification: "
                 + "; ".join(problems)
             )
+
+    def reverify_container(self, spec: ContainerSpec, *, scope_hash: str = "") -> str:
+        """Re-run the checks for an existing runner and return its ID.
+
+        Creation is not the last moment a scope can change: `scope edit` plus
+        `scope bind` can bind a narrower scope while a runner is stopped, and
+        starting it again would otherwise run under the old policy. The caller
+        starts the returned ID, so a name re-pointed in between cannot make this
+        verification describe one container and the start act on another.
+        """
+
+        engagement_id = spec.labels["haibox.engagement"]
+        # Verify the container before re-applying policy: a foreign, unmanaged,
+        # or missing container must never cause nftables writes.
+        if self.inspect_container_optional(spec.name) is None:
+            raise ContainerError(f"container {spec.name!r} does not exist")
+        info = self._require_managed_container(spec.name, engagement_id)
+        # The mode check applies to every profile, including `none`: a container
+        # in `container:<id>` mode reports an empty network map, which would
+        # otherwise look like the VLAN-less `none` case while sharing another
+        # container's namespace.
+        if info.network_mode != spec.network:
+            raise ContainerError(
+                f"refusing to start {spec.name!r}: its network mode is "
+                f"{info.network_mode!r}, expected {spec.network!r}"
+            )
+        # Docker may report the `none` network as a named entry; anything else
+        # is an attachment, and an extra attachment is another way out.
+        expected = ("none",) if spec.network == "none" else (spec.network,)
+        if tuple(sorted(info.networks)) not in ((), tuple(sorted(expected))):
+            raise ContainerError(
+                f"refusing to start {spec.name!r}: it is attached to "
+                f"{list(info.networks) or 'no network'}, expected "
+                f"{list(expected) or 'no network'}"
+            )
+        if spec.network_profile != "scoped" or spec.network == "none":
+            return info.id
+        if not scope_hash:
+            raise ScopeError(
+                "revalidating a scoped runner requires the hash of the scope "
+                "that was already validated"
+            )
+        network = self.network_inspect(spec.network)
+        self._require_network_profile(network, "scoped")
+        # The container's attachment records the network ID it is on. Comparing
+        # it with the network resolved by name refuses a bridge that was
+        # re-created (same name, new ID) since the container was attached.
+        pinned = dict(info.network_ids).get(spec.network, "")
+        if pinned and network.id and pinned != network.id:
+            raise ContainerError(
+                f"refusing to start {spec.name!r}: it is attached to network "
+                f"{pinned!r}, but {spec.network!r} now resolves to {network.id!r}"
+            )
+        scope = self._scoped_scope(spec, scope_hash)
+        self._require_scoped_enforcement(spec, engagement_id, scope)
+        return info.id
 
     def start_container(self, name: str) -> None:
         self._require_managed_container(name)

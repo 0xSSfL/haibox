@@ -106,6 +106,8 @@ An engagement is a directory:
 ├── evidence/           # host-only
 ├── reports/            # host-only
 ├── secrets.json        # host-only, mode 0600
+├── findings.json       # host-only findings store
+├── commands.jsonl      # host-only hash chain of executed commands
 └── audit.jsonl         # host-only hash chain
 ```
 
@@ -121,8 +123,18 @@ an engagement. Exclusions always win. If `allowed_ports` is non-empty, a target
 without a port is denied (fail closed). A port-specific exclusion also covers a
 port-less target, because the matcher cannot prove the eventual port is safe.
 
+The scope also carries its own lifecycle (`engagement_id`, `authorized_by`,
+`authorization_ref`, `not_before`, `expires`, `created_at`). `compute_scope_hash`
+covers the whole document; the hash is frozen into the engagement snapshot and
+recorded in the hash-chained audit log. Every path that can start or drive a
+runner calls `EngagementManager.require_active_scope`, which fails closed on a
+drifted file, a snapshot mismatch, a missing audit binding, or a closed
+authorisation window. Read-only paths (`report`, `export`) skip the window on
+purpose so evidence stays reachable after an engagement ends.
+
 The matcher is a policy decision, not an enforcement mechanism. Network-level
-enforcement is a separate layer and is not implemented yet (see §7).
+enforcement is the separate `scoped` layer (ADR-0012); neither replaces the
+other.
 
 ### 3.5 Container specification (`runtime/spec.py`)
 
@@ -167,8 +179,17 @@ verification command per tool. `ImageBuilder` validates the manifest, resolves
 paths inside the image directory, builds declared local `depends_on` bases in
 order, rejects dependency cycles, and passes labels and build arguments to the
 runtime. `ImageVerifier` runs the verification script in an ephemeral,
-network-isolated, read-only, non-root container. `ImageScanner` is an optional
-host adapter for trivy or grype; a missing scanner is an error.
+network-isolated, read-only, non-root container, framing each tool's output
+with a random marker so output is attributed to the tool that produced it; a
+tool opts into a version assertion with `verify_version` (most catalog `verify`
+commands are liveness probes). `ImageScanner` is an optional host adapter for
+trivy or grype; a missing scanner is an error.
+
+`haibox.images.inventory` derives a deterministic `haibox-inventory/v1`
+document from the manifest (`haibox image inventory`), and
+`haibox.images.delta` normalises Trivy/Grype JSON into
+`haibox-scan-summary/v1` so a scheduled rebuild can fail on *new* HIGH/CRITICAL
+findings while known, unfixed findings stay documented. See ADR-0015.
 
 The catalog ships six definitions: `core` (shared base), `network-security`,
 `web-security`, `ad-security`, `osint`, and `full`. The Web Security image is
@@ -189,6 +210,23 @@ scans are recorded. See [`image-catalog.md`](image-catalog.md).
 - **Secrets** (`secrets.py`): a mode-0600 JSON file. Plaintext at rest; the
   MVP relies on host filesystem permissions and does not claim protection
   against a compromised operator account.
+- **Commands** (`commandlog.py`): append-only JSON Lines, hash-chained like the
+  audit log. Each entry records the redacted argv, the action class, the scope
+  decision, exit code, duration, and container. A `command.executed` audit
+  entry carries the entry's id and hash, and `audit verify --engagement`
+  checks both chains and every link.
+- **Findings** (`findings.py`): `findings.json` with severity, status, evidence
+  ids, and an optional command id. References are validated at write time and
+  marked unresolved at render time if they disappear later.
+- **Transcripts** (`transcript.py`): opt-in capture through `script` inside the
+  runner. The workspace file is runner-controlled, so it is read through a
+  no-follow descriptor, required to be a regular file, redacted in memory, and
+  stored through `EvidenceStore.add_bytes` as evidence tagged `transcript` and
+  linked to the command that produced it; the workspace entry is then unlinked.
+  Nothing rewrites an untrusted inode, and no raw transcript survives.
+- **Usage and retention** (`retention.py`): measured footprint per engagement,
+  and a dry-run-by-default evidence prune whose deletions are audited with id,
+  hash, and size.
 - **VPN profiles** (`vpn.py`): `<data_dir>/vpn/<name>/` with `profile.yaml`
   metadata and `vpn.conf`, both mode 0600, inside a mode-0700 directory.
   Symlinks, oversized files, and hook/script directives are rejected. The
@@ -206,13 +244,18 @@ CLI validates arguments
 EngagementManager.create
   ├── load_profile (built-in or user override)
   ├── freeze RuntimeSettings (uid/gid, caps, env, limits)
+  ├── stamp scope lifecycle, compute scope_hash and profile_hash
   ├── create directories (mode 0700)
   ├── write scope.json (mode 0600)
   ├── write engagement.yaml (mode 0600)
-  └── append engagement.created to both audit logs
+  └── append engagement.created (with both hashes) to both audit logs
   ▼
 operator
-  │ haibox shell
+  │ haibox run --action-class enumerate -- nmap -sV 10.10.20.5:443
+  ▼
+require_active_scope (binding + window, fail closed)
+  ▼
+argv scope gate (unambiguous target literals; --check-only to dry run)
   ▼
 container_cmd._ensure_running
   ├── ContainerSpec.from_engagement
@@ -222,6 +265,13 @@ container_cmd._ensure_running
   │     ├── docker create ...
   │     └── inspect + verify security shape
   └── runtime.start_container
+  ▼
+runtime.exec_capture
+  ▼
+CommandLog.append → command.executed audit entry (command id + hash)
+  ▼
+optional transcript: no-follow read → in-memory redact → evidence store →
+  transcript.captured audit entry → unlink the workspace copy
 ```
 
 ## 5. Data classification
@@ -235,6 +285,8 @@ container_cmd._ensure_running
 | Evidence | engagement/evidence/ | no | files mode 0400, manifest 0600 |
 | Reports | engagement/reports/ | no | mode 0700 |
 | Audit | engagement/audit.jsonl + logs/audit.jsonl | no | mode 0600, hash chain |
+| Commands | engagement/commands.jsonl | no | mode 0600, hash chain, linked to audit |
+| Findings | engagement/findings.json | no | mode 0600 |
 
 The separate trusted identity for secrets and audit is a planned hardening
 step, not part of the current implementation. Today those files are owned by
@@ -254,7 +306,12 @@ These are enforced by code and covered by the unit suite:
 8. The Docker `default` context is refused unless explicitly overridden.
 9. Engagement IDs cannot traverse outside the data directory.
 10. Scope matching fails closed.
-11. The default network profile is `isolated`; a reused network without both
+11. The scope is bound to the engagement snapshot and to the hash-chained audit
+    log, and its authorisation window must be open before a runner starts.
+    A scope file is a safety control, not legal authorisation.
+12. Every executed command has exactly one command-log entry and one
+    `command.executed` audit entry that references its hash.
+13. The default network profile is `isolated`; a reused network without both
     gateway modes set to `isolated`, or with a host gateway, is refused. The
     `scoped` profile is held to the same shape (it must be internal, with both
     gateway modes `isolated` and no host gateway) and additionally requires a
@@ -268,26 +325,26 @@ The optional Xpra GUI is documented in
 while the GUI image is experimental, and there is no `ContainerSpec` field.
 While the runtime exists, these invariants hold:
 
-12. A GUI session is refused unless the engagement uses the `isolated` network
+14. A GUI session is refused unless the engagement uses the `isolated` network
     profile with an empty target scope, the engagement metadata matches the
     canonical scope file, and the container is attached to exactly the
     engagement network.
-13. A GUI session is never replaced before the previous server is confirmed
+15. A GUI session is never replaced before the previous server is confirmed
     terminated. The `xpra stop` exit code is advisory only; termination is
     confirmed by a bounded inspection of the container. An ambiguous result is
     a refusal, and the credential, the runtime, and the server are left
     untouched.
-14. An Xpra server on the same display that does not belong to the engagement
+16. An Xpra server on the same display that does not belong to the engagement
     is reported and never signalled.
-15. The GUI transport is a Unix-domain socket in an owner-controlled 0700
+17. The GUI transport is a Unix-domain socket in an owner-controlled 0700
     directory, and the session credential is a mode-0600 file that is rotated
     on every prepare. The host copy is removed on stop; the container copy and
     the container runtime are removed only once the previous server's
     termination is confirmed.
-16. The GUI runtime reaches the container only through the runtime seam. It
+18. The GUI runtime reaches the container only through the runtime seam. It
     builds every container command from the fixed session specification, so no
     caller can pass a container command or a runtime argument.
-17. The GUI session has explicit CPU, memory, process, connection, and timeout
+19. The GUI session has explicit CPU, memory, process, connection, and timeout
     limits. The CPU, memory, and process limits are a ceiling: an engagement
     whose container asks for more is refused. Every copy in the relay is
     bounded.
@@ -321,7 +378,9 @@ While the runtime exists, these invariants hold:
 - **Audit is tamper-evident, not tamper-proof.**
 - **No image signing or SBOM.** Build pins and labels exist; provenance does
   not.
-- **No disk quota** on the workspace.
+- **No disk quota** on the workspace: `engagement usage` measures the footprint
+  and can fail a check over a limit, but a real quota needs XFS project quotas
+  or Docker storage options, which this project does not configure on the host.
 - **No AI broker.** It remains deferred until a restricted broker exists.
 - **VPN routing is not implemented.** Host-only profile storage and a separate
   gateway lifecycle exist, but the gateway image is not built and runner

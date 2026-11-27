@@ -616,7 +616,7 @@ def test_relay_bridge_command_is_fixed(paths: Paths) -> None:
     assert relay._bridge_command() == ["socat", "-", "TCP:127.0.0.1:14500"]
 
 
-def test_relay_stop_releases_the_socket(tmp_path: Path) -> None:
+def test_relay_stop_releases_the_socket(tmp_path: Path, paths: Paths) -> None:
     private = tmp_path / "runtime"
     private.mkdir(mode=0o700)
     engagement = _engagement()
