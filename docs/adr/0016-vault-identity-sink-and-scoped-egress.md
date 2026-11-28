@@ -195,6 +195,12 @@ engagement.
 * The `scoped` profile can get controlled egress without a route, a
   capability, or a privileged container on the runner, but the egress path
   depends on the runner's tools honouring the proxy variables.
+* **The proxy is HTTP/CONNECT-only.** There is no SOCKS, no UDP, no raw TCP and
+  no ICMP. Honouring the proxy variables is therefore necessary but not
+  sufficient: `nmap -sU`, `nmap -sS`, `netexec`, and `impacket` cannot use this
+  path even when configured for it. This is a capability gap for the catalog's
+  actual work, not a scope leak — a tool that ignores the variables has no
+  route and gets no egress at all.
 * A scope change takes effect when the proxy restarts; an existing proxied
   connection is terminated rather than allowed to outlive its permission.
 

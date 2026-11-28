@@ -52,7 +52,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from haibox.errors import ScopeError
-from haibox.matching import ScopeRules, TargetMatcher
+from haibox.matching import ScopeRules, TargetMatcher, strip_brackets
 
 #: Ranges a runner must never reach, whatever the scope says.
 _BLOCKED_NETWORKS = tuple(
@@ -114,8 +114,8 @@ def _normalise_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addre
     """
 
     try:
-        address = ipaddress.ip_address(host.strip().strip("[]"))
-    except ValueError:
+        address = ipaddress.ip_address(strip_brackets(host))
+    except (ScopeError, ValueError):
         return None
     if isinstance(address, ipaddress.IPv6Address):
         mapped = address.ipv4_mapped
@@ -342,7 +342,12 @@ class EgressPolicy:
     def check(self, host: str, port: int | None) -> EgressDecision:
         """Authorise the *requested* target, without resolving it."""
 
-        host = host.strip().strip("[]")
+        try:
+            host = strip_brackets(host)
+        except ScopeError as exc:
+            # An unbalanced bracket is a malformed destination, not a scope
+            # decision: refuse it rather than repairing it into another host.
+            return EgressDecision(False, str(exc), host, port)
         if not host:
             return EgressDecision(False, "no destination", host, port)
         if port is not None and not 1 <= port <= 65535:
@@ -555,7 +560,13 @@ class EgressProxy:
         if ":" in host and not host.startswith("["):
             # An unbracketed IPv6 literal would be silently truncated here.
             raise _BadRequestError("malformed CONNECT target")
-        host = host.strip("[]")
+        try:
+            host = strip_brackets(host)
+        except ScopeError as exc:
+            # ``strip("[]")`` would have repaired a stray bracket into a
+            # different host; a malformed target is a bad request, not a policy
+            # decision, so it never reaches the resolver.
+            raise _BadRequestError("malformed CONNECT target") from exc
         port = int(port_text)
         decision = self.policy.resolve(host, port)
         if not decision.allowed:

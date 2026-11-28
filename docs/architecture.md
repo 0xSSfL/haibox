@@ -132,6 +132,16 @@ drifted file, a snapshot mismatch, a missing audit binding, or a closed
 authorisation window. Read-only paths (`report`, `export`) skip the window on
 purpose so evidence stays reachable after an engagement ends.
 
+The matcher itself also enforces the window: `ScopeMatcher.check()` denies every
+target when the window is closed, and `network_rules()` raises rather than
+compiling an allowlist for it. That matters because `scope check` is documented
+to gate a script the same way the runtime gates a container: before this, an
+expired engagement still answered "allowed" to every target and the network
+layer compiled a complete allowlist that the CLI would refuse to apply. The
+proxy evaluates the same window when it builds rules from the raw scope file,
+so it cannot keep forwarding for an engagement the platform has refused to
+start.
+
 The matcher is a policy decision, not an enforcement mechanism. Network-level
 enforcement is the separate `scoped` layer (ADR-0012); neither replaces the
 other.
@@ -164,7 +174,10 @@ paths. `to_create_args()` emits the complete `docker create` argument list:
 - verifies `haibox.managed=true` before destructive operations;
 - re-inspects a container immediately after creation and removes it if its
   security shape differs from the specification;
-- redacts credentials from logged commands;
+- redacts credentials from logged commands (`-u`/`-U`/`--user` as well as
+  `--password`; `-p` is deliberately not redacted because it means "port"
+  in nmap, ssh, and nc — a `netexec ... -p <password>` still leaks and this
+  residual is recorded here rather than hidden behind an ambiguous rule);
 - creates and verifies the separate VPN gateway with a narrower protocol
   surface (`create_vpn_gateway`, `vpn_network_create`, `vpn_network_remove`).
 
@@ -406,9 +419,11 @@ While the runtime exists, these invariants hold:
   runner); archiving or
   destroying an engagement stops the proxy and the runner. The limits: the
   egress path depends on the runner's tools honouring the proxy variables (a
-  tool that ignores them gets no egress, by design), and the end-to-end scoped
-  engagement has not been exercised on a real endpoint because creating a
-  scoped runner applies the host nftables policy, which needs root.
+  tool that ignores them gets no egress, by design), and the proxy offers only
+  HTTP/CONNECT — no SOCKS, UDP, raw TCP, or ICMP, so `nmap -sU`, `nmap -sS`,
+  `netexec`, and `impacket` cannot use it even when configured. The end-to-end
+  scoped engagement has not been exercised on a real endpoint because creating
+  a scoped runner applies the host nftables policy, which needs root.
 - **Docker is root-equivalent.** The operator in the `docker` group can control
   the daemon. On Fedora the host is therefore inside the trust boundary. The
   optional VM or a dedicated server is the mitigation for hostile targets.

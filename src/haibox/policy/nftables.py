@@ -76,8 +76,14 @@ _PORT_PROTOS: tuple[str, ...] = ("tcp", "udp")
 # exclusion covers a port-less target, so the policy needs the same rule shape.
 _PORTLESS_MATCH = "meta l4proto != tcp meta l4proto != udp"
 
-# Verdicts nft can print as the last token of a rule.
-_VERDICTS = frozenset({"accept", "drop", "reject", "return", "continue"})
+# Verdicts nft can print as the last token of a rule.  ``masquerade`` is a
+# nat verdict: without it the shared listing parser cannot read a nat chain at
+# all, because the token falls into ``extra`` and the rule looks like an
+# incomplete filter rule.  The engagement table uses only filter today, but the
+# parser is shared with the egress path and must not silently misread nat.
+_VERDICTS = frozenset(
+    {"accept", "drop", "reject", "return", "continue", "masquerade"}
+)
 
 _COMMENT_RE = re.compile(r'\scomment\s+"(?:[^"\\]|\\.)*"')
 _TOKEN_RE = re.compile(r'"[^"]*"|\S+')
@@ -418,17 +424,29 @@ def _parse_rule_text(text: str) -> _ListedRule:
 def _parse_priority(text: str) -> int | None:
     """Parse the priority expression nft prints back.
 
-    nft canonicalises ``priority 0`` as ``priority filter`` and
-    ``priority -10`` as ``priority filter - 10``; both must read as integers so
-    the check does not depend on which spelling the kernel echoed.
+    nft prints a numeric priority with the base family's name: ``priority 0``
+    becomes ``priority filter`` and ``priority -10`` becomes
+    ``priority filter - 10``.  Other families print ``srcnat - 10``,
+    ``dstnat + 5``, ``mangle - 150``, and ``security 50``.  The earlier version
+    only recognised ``filter``, so any nat-chain verification silently read the
+    priority as unknown — a listing that looked parsed but was not.
+
+    A family name is a label, not a value: it is dropped and the signed offset
+    is returned.  Bare ``filter 0`` is accepted as well as canonical ``filter``.
     """
 
     value = text.replace(" ", "")
-    if value == "filter":
-        return 0
-    relative = re.fullmatch(r"filter([+-]\d+)", value)
-    if relative is not None:
-        return int(relative.group(1))
+    families = ("filter", "srcnat", "dstnat", "mangle", "security", "raw", "output")
+    for family in families:
+        if value == family:
+            return 0
+        # nft prints a base-name offset either explicitly signed (`filter - 10`,
+        # `dstnat + 5`) or bare (`security 50`, `filter 0`).  Both are offsets,
+        # not absolute priorities: the name carries the base value, and only
+        # the offset is comparable across spellings.
+        relative = re.fullmatch(rf"{family}([+-]?\d+)", value)
+        if relative is not None:
+            return int(relative.group(1))
     if re.fullmatch(r"[+-]?\d+", value):
         return int(value)
     return None

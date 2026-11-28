@@ -13,13 +13,40 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from haibox.errors import ScopeError
 
 
+def strip_brackets(host: str) -> str:
+    """Remove a matched ``[...]`` pair, and refuse an unbalanced one.
+
+    ``str.strip("[]")`` deletes *any* number of bracket characters from either
+    end, which silently repairs a typo into a different destination: the
+    port-pinned IPv6 entry ``[2001:db8::1:443`` (a missing ``]``) became
+    ``2001:db8::1:443`` — another address, allowed on every port — while
+    ``classify_entry`` refused the same entry, so the advisory matcher and the
+    network layer disagreed and the scope file recorded something the operator
+    never wrote.  A bracket that survives the matched-pair handling is a typo,
+    so it is refused rather than repaired.
+    """
+
+    value = host.strip()
+    if not value:
+        raise ScopeError("empty host")
+    if value.startswith("[") and value.endswith("]"):
+        inner = value[1:-1]
+        if "[" in inner or "]" in inner:
+            raise ScopeError(f"unbalanced bracket in host: {host!r}")
+        return inner
+    if "[" in value or "]" in value:
+        raise ScopeError(f"unbalanced bracket in host: {host!r}")
+    return value
+
+
 def normalise_host(host: str) -> str:
-    value = host.strip().strip("[]").rstrip(".").lower()
+    value = strip_brackets(host).rstrip(".").lower()
     if not value:
         raise ScopeError("empty host")
     try:
@@ -198,6 +225,64 @@ class ScopeDecision:
     port: int | None
 
 
+def _parse_timestamp(value: object, field: str) -> datetime | None:
+    """Parse one scope-file timestamp, refusing a naive or malformed value.
+
+    The platform model refuses a naive timestamp because an authorisation
+    window that two readers interpret as different instants is not a window.
+    The proxy reads the same file without the model, so it enforces the same
+    rule rather than silently treating a naive value as UTC.
+    """
+
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ScopeError(f"scope file {field} must be an ISO-8601 string")
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ScopeError(f"scope file {field} is not a valid timestamp: {value!r}") from exc
+    if moment.tzinfo is None:
+        raise ScopeError(f"scope file {field} must carry a UTC offset: {value!r}")
+    return moment
+
+
+def _window_problem(
+    *,
+    not_before: datetime | None,
+    expires: datetime | None,
+    now: datetime | None = None,
+) -> str | None:
+    """Return the reason a closed window denies, or ``None`` when it is open."""
+
+    if not_before is None and expires is None:
+        return None
+    moment = now or datetime.now(UTC)
+    if not_before is not None and moment < not_before:
+        return f"scope authorisation does not start until {not_before.isoformat()}"
+    if expires is not None and moment > expires:
+        return f"scope authorisation expired at {expires.isoformat()}"
+    return None
+
+
+def _window_problem_from_mapping(data: dict, now: datetime | None = None) -> str | None:
+    """Evaluate the authorisation window from raw scope-file JSON.
+
+    Returns the reason a closed window denies, or ``None`` when it is open.
+    A scope without a window returns ``None``, so files written before the
+    lifecycle existed keep matching exactly as they did.
+    """
+
+    return _window_problem(
+        not_before=_parse_timestamp(data.get("not_before"), "not_before"),
+        expires=_parse_timestamp(data.get("expires"), "expires"),
+        now=now,
+    )
+
+
 @dataclass(frozen=True)
 class ScopeRules:
     """The compiled inputs of the matcher.
@@ -205,28 +290,57 @@ class ScopeRules:
     The fields mirror :class:`haibox.models.Scope`, but the type is plain
     data so a container without pydantic can build it from the on-disk
     scope file.
+
+    ``window_problem`` carries the authorisation window as a *reason string*,
+    not as datetimes: the matcher runs inside the egress proxy container, which
+    deliberately imports no part of the platform, and a reason is all the
+    decision needs.  ``None`` means the window is open.  A scope without a
+    window leaves it ``None``, so existing scope files match as before.
     """
 
     allowed: tuple[str, ...] = ()
     excluded: tuple[str, ...] = ()
     allowed_ports: tuple[int, ...] = ()
+    window_problem: str | None = None
 
     @classmethod
-    def from_scope(cls, scope: object) -> ScopeRules:
-        """Build the rules from any object with the scope fields."""
+    def from_scope(cls, scope: object, *, now: datetime | None = None) -> ScopeRules:
+        """Build the rules from any object with the scope fields.
 
+        An explicit ``window_problem`` on the object wins, which lets a caller
+        that already evaluated the window pass the reason through.  Otherwise
+        the window fields on the model are evaluated here, so a path that
+        builds rules straight from a `Scope` cannot silently bypass the check.
+        """
+
+        explicit = getattr(scope, "window_problem", None)
+        if explicit is None:
+            not_before = getattr(scope, "not_before", None)
+            expires = getattr(scope, "expires", None)
+            if not_before is not None or expires is not None:
+                explicit = _window_problem(
+                    not_before=not_before,
+                    expires=expires,
+                    now=now,
+                )
         return cls(
             allowed=tuple(getattr(scope, "allowed", ()) or ()),
             excluded=tuple(getattr(scope, "excluded", ()) or ()),
             allowed_ports=tuple(getattr(scope, "allowed_ports", ()) or ()),
+            window_problem=explicit,
         )
 
     @classmethod
-    def from_mapping(cls, data: object) -> ScopeRules:
+    def from_mapping(cls, data: object, *, now: datetime | None = None) -> ScopeRules:
         """Build the rules from the on-disk scope JSON.
 
         The file is written by HAIBOX itself, so the shape is known; anything
         unexpected is refused instead of silently widening the scope.
+
+        The authorisation window is evaluated here, without pydantic, because
+        the egress proxy reads the same file and must reach the same verdict: a
+        proxy that ignored the window would keep forwarding traffic for an
+        engagement the platform had already refused to start.
         """
 
         if not isinstance(data, dict):
@@ -249,6 +363,7 @@ class ScopeRules:
             allowed=tuple(str(item) for item in allowed),
             excluded=tuple(str(item) for item in excluded),
             allowed_ports=tuple(ports),
+            window_problem=_window_problem_from_mapping(data, now),
         )
 
 
@@ -284,6 +399,18 @@ class TargetMatcher:
 
     def check(self, target: str, port: int | None = None) -> ScopeDecision:
         parsed = parse_target(target, port=port)
+        if self.rules.window_problem is not None:
+            # A closed authorisation window denies everything, exactly as an
+            # empty allow-list does.  It is checked before the exclusions so the
+            # reason names the real cause: reporting "excluded by rule X" for a
+            # target that is denied because the engagement expired would be a
+            # misleading answer to a script asking why it was refused.
+            return ScopeDecision(
+                allowed=False,
+                reason=self.rules.window_problem,
+                target=parsed.host,
+                port=parsed.port,
+            )
         exclusion = self.exclusion(target, port=port)
         if exclusion is not None:
             return exclusion
@@ -344,4 +471,5 @@ __all__ = [
     "normalise_host",
     "parse_target",
     "rule_from_entry",
+    "strip_brackets",
 ]

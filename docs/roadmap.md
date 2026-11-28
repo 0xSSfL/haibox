@@ -178,14 +178,16 @@ hardens trusted storage.
       be the IPAM gateway (`--gateway` belongs to the host bridge;
       `--internal` leaves no default route at all), so the gateway-as-router
       design is not implementable with Docker bridge networking (ADR-0012).
-      **`scoped` currently provides no external egress at all** — it is strictly
-      more restrictive than the scope file, never less.
+      **`scoped` originally provided no external egress at all** — it was
+      strictly more restrictive than the scope file, never less. ADR-0016 later
+      added a scope-enforcing proxy for tools that honour the proxy variables;
+      a tool that ignores them still has no route and therefore no egress.
       *Evidence added (2026-11-17):* the generated rulesets load in a real kernel
       under `unshare -rn nft -f` and pass read-back verification, and the
       host-bound block was demonstrated at packet level inside `unshare -rmn`.
       Neither touches a Docker network.
 - [x] provide controlled external egress for the `scoped` profile.
-      *Designed (2026-11-17, ADR-0013) and implemented (2026-11-18):* TPROXY cannot
+      *Designed (2026-11-17, ADR-0016) and implemented (2026-11-18):* TPROXY cannot
       work — ADR-0012 proved the runner's packet to an external address never
       leaves the bridge, and the runner may not add a route because all
       capabilities are dropped. The direction is a **scope-enforcing proxy**: the
@@ -215,6 +217,11 @@ hardens trusted storage.
       scope, restarted the proxy, and verified that an established tunnel was
       dropped and the removed target refused afterwards
       (`tests/integration/test_egress_proxy.py`).
+      *Capability limit:* the proxy is HTTP/CONNECT-only. No SOCKS, no UDP, no
+      raw TCP and no ICMP, so even a cooperative `nmap -sU`/`-sS`, `netexec`,
+      or `impacket` workflow cannot use it. Tools that ignore the proxy
+      variables get no egress. This is a capability gap, not a leak; a tool
+      that honours the variables still cannot reach anything outside scope.
       *Hardened (2026-11-18):* every resolved address is validated and the
       connection is pinned to a validated numeric address (DNS rebinding), a
       resolved private/reserved address needs an explicit scope entry, the

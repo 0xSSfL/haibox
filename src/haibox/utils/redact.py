@@ -29,8 +29,23 @@ _SENSITIVE_KEY_PARTS = (
 
 # One name list drives text patterns, argv flags, and inline values, so the same
 # credential is redacted however it is spelled.
-_FLAG_NAMES = r"(?:password|passwd|pass|passphrase|token|api[-_]?key|secret)"
-INLINE_FLAG_RE = re.compile(rf"(?i)^(--?{_FLAG_NAMES}=).*$")
+#
+# ``user``/``login`` are here because ``curl -u admin:hunter2`` and
+# ``netexec smb host -u admin -p hunter2`` carry a password in the *username*
+# value; without them the credential survived into the command log, the audit
+# log, and any transcript.  They are matched only as a whole flag (see
+# ``SENSITIVE_FLAG_RE``), so ``--user-agent`` is not caught by accident.
+_FLAG_NAMES = r"(?:password|passwd|pass|passphrase|token|api[-_]?key|secret|user|username|login)"
+#: Short flags whose value is a credential.  ``-u``/``-U`` are curl's and
+#: netexec's user (and curl's proxy-user) flags, and both accept ``user:pass``.
+#: ``-p`` is deliberately absent: it means "port" in nmap, ssh, and nc, and
+#: redacting it would hide the port from every legitimate command log entry.
+#: The cost is that ``netexec ... -p hunter2`` still leaks; that is recorded in
+#: ``docs/architecture.md`` rather than guessed at with an ambiguous rule.
+_SHORT_FLAGS = r"(?:-u|-U)"
+#: A long flag carrying one of the names, or one of the explicit short flags.
+_FLAG_RE = rf"(?:--?{_FLAG_NAMES}|{_SHORT_FLAGS})"
+INLINE_FLAG_RE = re.compile(rf"(?i)^({_FLAG_RE}=).*$")
 _NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 # A shell-quoted value (`--password 'my secret'`) is still one value.  A regex
@@ -138,7 +153,7 @@ def _redact_flag_values(text: str) -> str:
 
 
 _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/@\s]+)@")
-SENSITIVE_FLAG_RE = re.compile(rf"(?i)^--?{_FLAG_NAMES}$")
+SENSITIVE_FLAG_RE = re.compile(rf"(?i)^{_FLAG_RE}$")
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b("
     r"[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL)"

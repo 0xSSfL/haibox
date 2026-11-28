@@ -15,9 +15,11 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from haibox.errors import ScopeError
 from haibox.models import Scope
+from haibox.scope import window_problem
 
 __all__ = [
     "AddressRule",
@@ -142,7 +144,9 @@ def classify_entry(entry: str) -> AddressRule | None:
     return AddressRule(family=family, value=str(address), raw=value, port=port)
 
 
-def network_rules(scope: Scope, *, reject_hostnames: bool = False) -> ScopeNetworkRules:
+def network_rules(
+    scope: Scope, *, reject_hostnames: bool = False, now: datetime | None = None
+) -> ScopeNetworkRules:
     """Return the network-enforceable view of ``scope``.
 
     Parameters
@@ -153,7 +157,20 @@ def network_rules(scope: Scope, *, reject_hostnames: bool = False) -> ScopeNetwo
         When true, a scope that contains a name-based entry raises instead of
         reporting it as unenforceable.  Enforced external access uses this:
         silently ignoring a name would enforce less than the scope file says.
+    now:
+        The instant the window is evaluated at.  Injectable so a test does not
+        depend on the wall clock.
+
+    A closed authorisation window raises rather than returning an empty
+    allow-list.  An empty result would look like a scope that authorises
+    nothing, which is a different statement from "this engagement is no longer
+    authorised", and a caller could reasonably treat the first as a normal
+    fail-closed state and start a runner anyway.
     """
+
+    problem = window_problem(scope, now)
+    if problem is not None:
+        raise ScopeError(problem)
 
     allowed: list[AddressRule] = []
     excluded: list[AddressRule] = []
