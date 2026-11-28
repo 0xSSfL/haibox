@@ -252,7 +252,7 @@ disabling it.
 
 | Command | Purpose |
 |---|---|
-| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--authorized-by`, `--authorization-ref`, `--not-before`, `--expires`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`, `--network` (`isolated`, `scoped`, or `none`), `--egress-proxy`, `--egress-port`. `--workspace-quota` is **refused**: strict workspace quotas are not enforced by this build (see below). |
+| `init [ID] [options]` | Create an engagement. Options: `--name`, `--profile`, `--target` (repeatable), `--exclude` (repeatable), `--allowed-port` (repeatable), `--scope-notes`, `--authorized-by`, `--authorization-ref`, `--not-before`, `--expires`, `--image`, `--cpus`, `--memory`, `--pids-limit`, `--uid`, `--gid`, `--notes`, `--health-cmd` (plus `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`), `--allow-empty-scope`, `--no-current`, `--network` (`isolated`, `scoped`, or `none`), `--egress-proxy`, `--egress-port`, `--require-vpn NAME`. `--workspace-quota` is **refused**: strict workspace quotas are not enforced by this build (see below). |
 | `list` | List engagements with status and profile. |
 | `show [ID] [--json]` | Show one engagement. |
 | `use ID` | Set the current engagement. |
@@ -429,10 +429,13 @@ vault:
 | `list` / `show NAME` | Metadata only; secret material is never printed. |
 | `remove NAME [--yes]` | Remove a profile. |
 | `up NAME` / `down NAME` | Start/stop the separate gateway container. |
-| `status [--json]` | Gateway state and the current routing limitation. |
+| `verify NAME [--host-public-ip IP] [--json]` | Verify that the gateway has a real tunnel, not only a running container. |
+| `status [NAME] [--json]` | Gateway state and the fail-closed tunnel verdict. |
 
-The VPN gateway image is not built in M1. `vpn up` fails cleanly; transparent
-routing and the kill switch are not implemented.
+The VPN gateway image is not built. `vpn up` fails cleanly if the image or the
+tunnel is missing. Runner routing and the kill switch are **not** implemented:
+even a verified gateway does not carry runner traffic. An engagement created
+with `--require-vpn NAME` refuses to start until that gateway is verified.
 
 ### 7.12 `gui`
 

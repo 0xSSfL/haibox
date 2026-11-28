@@ -39,6 +39,8 @@ from haibox.models import Engagement, Scope
 from haibox.profiles import list_profiles
 from haibox.retention import gib, usage
 from haibox.scope import check_scope_window, compute_scope_hash, validate_scope
+from haibox.vpn import VpnStore
+from haibox.vpn_gate import verify_gateway
 
 console = ui.console
 
@@ -156,6 +158,18 @@ def _engagement_checks(
             str(workspace) if workspace.is_dir() else f"missing: {workspace}",
         )
     )
+
+    if engagement.vpn_provider != "local":
+        try:
+            spec = VpnStore(obj.paths).gateway_spec(engagement.vpn_provider)
+            result = verify_gateway(obj.get_runtime(), spec)
+        except HAIBOXError as exc:
+            checks.append(_check("vpn gateway", False, str(exc)))
+        else:
+            detail = ", ".join(
+                name for name, ok in result.checks.items() if not ok
+            ) or result.details.get("verdict", "unknown")
+            checks.append(_check("vpn gateway", result.ready, detail))
     return checks
 
 

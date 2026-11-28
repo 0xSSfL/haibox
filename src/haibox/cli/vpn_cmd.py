@@ -16,6 +16,7 @@ from haibox.cli.context import AppContext, get_context
 from haibox.errors import VpnError
 from haibox.paths import validate_vpn_name
 from haibox.vpn import VpnStore, VpnType
+from haibox.vpn_gate import VpnGateResult, verify_gateway
 
 vpn_app = typer.Typer(help="Manage host-only VPN profiles and gateways.")
 console = Console()
@@ -156,19 +157,33 @@ def vpn_up(
         )
     runtime.create_vpn_gateway(spec)
     runtime.start_container(spec.name)
+    # A started container is not a working tunnel. Verify before claiming
+    # success, and leave the gateway in place for diagnosis if it failed; a
+    # runner must still refuse to use it because the state gate fails closed.
+    result = verify_gateway(runtime, spec)
     obj.audit(
-        "vpn.gateway.started",
+        "vpn.gateway.started" if result.ready else "vpn.gateway.failed",
         data={
             "profile": profile.name,
             "container": spec.name,
             "network": spec.network,
+            "ready": result.ready,
+            "checks": result.checks,
+            "details": result.details,
             "routing": "not-implemented",
         },
     )
+    if not result.ready:
+        failed = ", ".join(key for key, ok in result.checks.items() if not ok)
+        raise VpnError(
+            f"the gateway container started but the tunnel did not come up ({failed}); "
+            "the container is left for diagnosis and no runner may use it"
+        )
     console.print(
-        f"VPN gateway [bold]{escape(spec.name)}[/bold] started for profile "
+        f"VPN gateway [bold]{escape(spec.name)}[/bold] started and verified for profile "
         f"[bold]{escape(profile.name)}[/bold]."
     )
+    console.print("Tunnel verified: interface, default route, and exit IP are present.")
     console.print(
         "[yellow]Runner routing and kill-switch enforcement are not implemented yet.[/yellow] "
         "Engagement containers remain on their internal networks."
@@ -200,13 +215,41 @@ def vpn_down(
     console.print(f"VPN gateway for [bold]{escape(name)}[/bold] is stopped.")
 
 
+@vpn_app.command("verify")
+def vpn_verify(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="VPN profile name."),
+    host_public_ip: str = typer.Option(
+        "", "--host-public-ip", help="Host IP to compare against the tunnel exit IP."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
+) -> None:
+    """Verify that the gateway has a real tunnel, not just a running container."""
+
+    obj = get_context(ctx)
+    store = _store(obj)
+    spec = store.gateway_spec(name)
+    result = verify_gateway(obj.get_runtime(), spec, host_public_ip=host_public_ip)
+    if json_output or obj.json_output:
+        typer.echo(json.dumps(result.describe(), indent=2, sort_keys=True))
+    else:
+        state = "ready" if result.ready else "failed"
+        console.print(f"VPN gateway [bold]{escape(spec.name)}[/bold]: {state}")
+        for check, ok in result.checks.items():
+            console.print(f"  {'ok' if ok else 'FAIL'} {check}")
+        for key, value in result.details.items():
+            console.print(f"  {key}: {escape(str(value))}")
+    if not result.ready:
+        raise typer.Exit(code=1)
+
+
 @vpn_app.command("status")
 def vpn_status(
     ctx: typer.Context,
     name: str | None = typer.Argument(None, help="VPN profile name."),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
 ) -> None:
-    """Show gateway state and the current routing limitation."""
+    """Show gateways with a fail-closed tunnel verdict."""
 
     obj = get_context(ctx)
     store = _store(obj)
@@ -215,38 +258,38 @@ def vpn_status(
         console.print("No VPN profiles. Add one with 'haibox vpn add'.")
         return
     runtime = obj.get_runtime()
-    rows: list[dict[str, str]] = []
+    results: list[VpnGateResult] = []
     for profile in profiles:
         spec = store.gateway_spec(profile.name)
-        gateway = runtime.inspect_container_optional(spec.name)
-        rows.append(
-            {
-                "name": profile.name,
-                "type": profile.type,
-                "gateway": spec.name if gateway is not None else "not running",
-                "state": gateway.status if gateway is not None else "-",
-                "routing": "not implemented",
-            }
-        )
-    if json_output:
-        typer.echo(json.dumps({"profiles": rows}, indent=2))
+        results.append(verify_gateway(runtime, spec))
+    rows: list[dict[str, object]] = [
+        {
+            "name": item.profile,
+            "gateway": item.container,
+            "state": item.state,
+            "tunnel": "ready" if item.ready else "failed",
+            "checks": item.checks,
+        }
+        for item in results
+    ]
+    if json_output or obj.json_output:
+        typer.echo(json.dumps({"profiles": rows}, indent=2, sort_keys=True))
         return
     table = Table(title="VPN status")
     table.add_column("Name", no_wrap=True)
-    table.add_column("Type", no_wrap=True)
     table.add_column("Gateway", no_wrap=True)
     table.add_column("State")
-    table.add_column("Runner routing")
+    table.add_column("Tunnel")
     for row in rows:
         table.add_row(
-            escape(row["name"]),
-            escape(row["type"]),
-            escape(row["gateway"]),
-            escape(row["state"]),
-            escape(row["routing"]),
+            escape(str(row["name"])),
+            escape(str(row["gateway"])),
+            escape(str(row["state"])),
+            "[haibox.ok]ready[/haibox.ok]" if row["tunnel"] == "ready" else "[red]failed[/red]",
         )
     console.print(table, crop=False)
-    console.print(
-        "[yellow]VPN gateways do not route engagement traffic yet; "
-        "kill-switch behaviour is not implemented.[/yellow]"
-    )
+    if any(not item.ready for item in results):
+        console.print(
+            "[yellow]Only a ready tunnel may be used by an engagement; "
+            "runner routing and kill-switch enforcement are still not implemented.[/yellow]"
+        )

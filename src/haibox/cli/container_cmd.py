@@ -20,6 +20,8 @@ from haibox.runtime.base import ContainerRuntime
 from haibox.runtime.egress_spec import EgressProxySpec
 from haibox.runtime.spec import ContainerSpec, ensure_workspace_ownership, workspace_usage
 from haibox.scope import compute_scope_hash, load_scope
+from haibox.vpn import VpnStore
+from haibox.vpn_gate import require_gateway
 
 container_app = typer.Typer(help="Manage engagement containers.")
 console = Console()
@@ -27,6 +29,24 @@ console = Console()
 
 def _engagement(obj: AppContext, engagement_id: str | None) -> Engagement:
     return EngagementManager(obj.paths).resolve(engagement_id)
+
+
+def require_vpn_gate(obj: AppContext, engagement: Engagement, runtime: ContainerRuntime) -> None:
+    """Refuse to run an engagement that names a VPN without a proven tunnel.
+
+    ``vpn_provider`` defaults to "local", which means no gateway is required.
+    A named profile is a hard dependency: the gateway must exist as a managed
+    container for that profile, be running, and pass the in-namespace probes.
+    The runner itself keeps its original network shape; routing through the
+    gateway is not implemented and is not claimed here. This gate exists so a
+    stale gateway state cannot be mistaken for a working tunnel.
+    """
+
+    if engagement.vpn_provider == "local":
+        return
+    store = VpnStore(obj.paths)
+    spec = store.gateway_spec(engagement.vpn_provider)
+    require_gateway(runtime, spec)
 
 
 def _spec(obj: AppContext, engagement: Engagement) -> ContainerSpec:
@@ -121,6 +141,7 @@ def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerR
     scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     scope_hash = compute_scope_hash(scope)
     runtime = obj.get_runtime()
+    require_vpn_gate(obj, engagement, runtime)
     spec = _spec(obj, engagement)
     info = runtime.inspect_container_optional(spec.name)
     target = spec.name
@@ -167,6 +188,7 @@ def container_create(
     engagement = _engagement(obj, engagement_id)
     scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
+    require_vpn_gate(obj, engagement, runtime)
     spec = _spec(obj, engagement)
     if runtime.inspect_container_optional(spec.name) is not None:
         raise ContainerError(f"container already exists: {spec.name}")
@@ -192,6 +214,7 @@ def container_start(
     engagement = _engagement(obj, engagement_id)
     scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
+    require_vpn_gate(obj, engagement, runtime)
     spec = _spec(obj, engagement)
     _ensure_egress_proxy(obj, engagement, runtime)
     _ensure_scoped_policy(obj, engagement, spec, runtime)
@@ -229,6 +252,7 @@ def container_restart(
     engagement = _engagement(obj, engagement_id)
     scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
+    require_vpn_gate(obj, engagement, runtime)
     spec = _spec(obj, engagement)
     _ensure_egress_proxy(obj, engagement, runtime)
     _ensure_scoped_policy(obj, engagement, spec, runtime)

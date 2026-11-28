@@ -31,6 +31,10 @@
 - Physical access, evil-maid attacks, and firmware compromise.
 - Denial of service against the host that requires host-level recovery.
 - The AI broker, which is not implemented.
+- A verified VPN gateway state gate (ADR-0018): a VPN-bound engagement cannot
+  start unless the gateway's managed labels, running state, tunnel interface,
+  default route, exit IP, and IPv6 route are observed through the runtime
+  seam. This gates runner start only; it does not route runner traffic.
 - Transparent VPN routing and kill-switch enforcement, which are not
   implemented yet; profile storage is being added under ADR-0007.
 

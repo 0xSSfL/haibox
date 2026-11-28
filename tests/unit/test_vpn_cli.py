@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from haibox.paths import Paths
+from haibox.runtime.base import ExecResult
 from haibox.runtime.vpn_spec import VPN_GATEWAY_IMAGE
 from tests.conftest import invoke
 from tests.fakes import FakeRuntime
@@ -58,6 +59,19 @@ def _add(
     assert result.exit_code == 0, result.output
 
 
+def _script_tunnel(cli: FakeRuntime) -> None:
+    """Queue successful tunnel probes for a single VPN command."""
+
+    cli.exec_results.extend(
+        [
+            ExecResult(exit_code=0, stdout="5: wg0: <POINTOPOINT>", stderr=""),
+            ExecResult(exit_code=0, stdout="default via 10.66.0.1 dev wg0", stderr=""),
+            ExecResult(exit_code=0, stdout="", stderr=""),
+            ExecResult(exit_code=0, stdout="203.0.113.10", stderr=""),
+        ]
+    )
+
+
 def test_vpn_add_list_show_and_remove(
     cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, tmp_path: Path
 ) -> None:
@@ -86,9 +100,10 @@ def test_vpn_status_before_and_after_up(
 
     result = invoke(cli_runner, paths, "vpn", "status")
     assert result.exit_code == 0, result.output
-    assert "not running" in result.output
+    assert "failed" in result.output
     assert "not implemented" in result.output
 
+    _script_tunnel(cli)
     result = invoke(cli_runner, paths, "vpn", "up", "lab")
     assert result.exit_code == 0, result.output
     assert "started" in result.output.lower()
@@ -97,10 +112,11 @@ def test_vpn_status_before_and_after_up(
     assert cli.containers["haibox-vpn-lab"].running
     assert cli.vpn_networks["haibox-vpn-lab-net"] == "lab"
 
+    _script_tunnel(cli)
     result = invoke(cli_runner, paths, "vpn", "status", "lab", "--json")
     assert result.exit_code == 0, result.output
-    assert '"routing": "not implemented"' in result.output
-    assert '"state": "Up"' in result.output
+    assert '"tunnel": "ready"' in result.output
+    assert '"state": "running"' in result.output
 
     result = invoke(cli_runner, paths, "vpn", "down", "lab")
     assert result.exit_code == 0, result.output
@@ -122,6 +138,7 @@ def test_vpn_down_works_after_the_profile_is_damaged(
     cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, tmp_path: Path
 ) -> None:
     _add(cli_runner, paths, tmp_path)
+    _script_tunnel(cli)
     assert invoke(cli_runner, paths, "vpn", "up", "lab").exit_code == 0
     paths.vpn_config_file("lab").unlink()
 
@@ -143,6 +160,7 @@ def test_vpn_remove_refuses_while_the_gateway_exists(
     cli_runner: CliRunner, paths: Paths, cli: FakeRuntime, tmp_path: Path
 ) -> None:
     _add(cli_runner, paths, tmp_path)
+    _script_tunnel(cli)
     assert invoke(cli_runner, paths, "vpn", "up", "lab").exit_code == 0
     result = invoke(cli_runner, paths, "vpn", "remove", "lab", "--yes")
     assert result.exit_code != 0
