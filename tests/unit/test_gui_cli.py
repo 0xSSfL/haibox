@@ -21,7 +21,7 @@ from haibox.errors import ScopeError
 from haibox.gui.errors import GuiPreflightError
 from haibox.models import Scope
 from haibox.runtime.base import ContainerInfo, ExecResult
-from tests.conftest import invoke
+from tests.conftest import TEST_GID, TEST_UID, invoke
 
 CATALOG = Path(__file__).resolve().parents[2] / "images"
 
@@ -57,7 +57,7 @@ def test_gui_commands_refuse_while_the_image_is_experimental(
     _write_gui_manifest(gui_catalog, "experimental")
     paths.ensure()
     EngagementManager(paths).create(
-        "demo", name="Demo", scope=Scope(), uid=1000, gid=1000
+        "demo", name="Demo", scope=Scope(), uid=TEST_UID, gid=TEST_GID
     )
 
     result = invoke(cli_runner, paths, "gui", "start", "demo")
@@ -105,7 +105,7 @@ def test_an_enabled_gui_still_requires_a_bound_scope(
     _write_gui_manifest(gui_catalog, "active")
     paths.ensure()
     EngagementManager(paths).create(
-        "demo", name="Demo", scope=Scope(allowed=["10.10.20.5"]), uid=1000, gid=1000
+        "demo", name="Demo", scope=Scope(allowed=["10.10.20.5"]), uid=TEST_UID, gid=TEST_GID
     )
     # Simulate a pre-binding engagement: the snapshot hash is empty, so the
     # scope cannot be attested without an explicit `scope bind`.
@@ -142,7 +142,7 @@ def test_gui_start_refuses_and_writes_no_session(
     _write_gui_manifest(gui_catalog, "experimental")
     paths.ensure()
     EngagementManager(paths).create(
-        "demo", name="Demo", scope=Scope(), uid=1000, gid=1000
+        "demo", name="Demo", scope=Scope(), uid=TEST_UID, gid=TEST_GID
     )
 
     result = invoke(cli_runner, paths, "gui", "start", "demo")
@@ -181,8 +181,8 @@ def test_gui_status_works_when_the_image_is_active(
         cpus=2.0,
         memory="2g",
         pids_limit=512,
-        uid=1000,
-        gid=1000,
+        uid=TEST_UID,
+        gid=TEST_GID,
     )
     cli.containers[engagement.runtime.container_name] = ContainerInfo(
         id="fake-0001",
@@ -229,8 +229,8 @@ def test_gui_status_refuses_an_engagement_with_external_targets(
         cpus=2.0,
         memory="2g",
         pids_limit=512,
-        uid=1000,
-        gid=1000,
+        uid=TEST_UID,
+        gid=TEST_GID,
     )
     cli.containers[engagement.runtime.container_name] = ContainerInfo(
         id="fake-0001",
@@ -268,8 +268,8 @@ def test_gui_status_and_stop_are_not_gated(
         cpus=2.0,
         memory="2g",
         pids_limit=512,
-        uid=1000,
-        gid=1000,
+        uid=TEST_UID,
+        gid=TEST_GID,
     )
     cli.containers[engagement.runtime.container_name] = ContainerInfo(
         id="fake-0001",

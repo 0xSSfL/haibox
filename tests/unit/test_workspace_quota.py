@@ -18,6 +18,7 @@ from haibox.engagement import EngagementManager
 from haibox.errors import EngagementError, ValidationError
 from haibox.models import Scope
 from haibox.runtime.spec import ContainerSpec, quota_bytes, workspace_usage
+from tests.conftest import TEST_GID, TEST_UID
 
 
 def _spec(tmp_path: Path, **overrides: object) -> ContainerSpec:
@@ -85,8 +86,8 @@ def test_the_engagement_refuses_the_quota_before_creating_anything(tmp_path: Pat
         EngagementManager(paths).create(
             "demo",
             scope=Scope(allowed=["10.10.20.5"]),
-            uid=1000,
-            gid=1000,
+            uid=TEST_UID,
+            gid=TEST_GID,
             workspace_quota="1g",
         )
     assert "not enforced" in str(excinfo.value)
@@ -101,8 +102,8 @@ def test_an_engagement_without_a_quota_never_emits_a_storage_option(tmp_path: Pa
     engagement = EngagementManager(paths).create(
         "demo",
         scope=Scope(allowed=["10.10.20.5"]),
-        uid=1000,
-        gid=1000,
+        uid=TEST_UID,
+        gid=TEST_GID,
     )
     spec = ContainerSpec.from_engagement(engagement, paths)
     assert "--storage-opt" not in spec.to_create_args()

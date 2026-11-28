@@ -17,7 +17,7 @@ from haibox.runtime.base import ContainerInfo, ExecResult
 from haibox.runtime.vpn_spec import VpnGatewaySpec
 from haibox.vpn import VpnStore
 from haibox.vpn_gate import require_gateway, verify_gateway
-from tests.conftest import invoke
+from tests.conftest import TEST_GID, TEST_UID, invoke
 from tests.fakes import FakeRuntime
 
 WIREGUARD = """\
@@ -83,8 +83,8 @@ def _create_engagement(paths: Paths, vpn_provider: str) -> None:
         "demo",
         scope=Scope(allowed=["10.10.20.5"]),
         vpn_provider=vpn_provider,
-        uid=1000,
-        gid=1000,
+        uid=TEST_UID,
+        gid=TEST_GID,
     )
 
 

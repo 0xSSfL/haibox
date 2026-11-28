@@ -11,6 +11,7 @@ from haibox.audit import AuditLog, reconcile_sink, sink_chain_state
 from haibox.errors import AuditError, EvidenceError, SinkError
 from haibox.evidence import EvidenceStore
 from haibox.sink import Sink
+from tests.conftest import TEST_GID, TEST_UID
 
 
 def _sink(tmp_path: Path) -> Sink:
@@ -116,7 +117,7 @@ def test_the_engagement_lifecycle_events_reach_the_sink(tmp_path: Path) -> None:
     paths = Paths(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
     paths.ensure()
     manager = EngagementManager(paths, sink=sink)
-    manager.create("demo", scope=Scope(allowed=["10.10.20.5"]), uid=1000, gid=1000)
+    manager.create("demo", scope=Scope(allowed=["10.10.20.5"]), uid=TEST_UID, gid=TEST_GID)
 
     copied = sink.audit_file("demo")
     assert copied.exists()
@@ -289,7 +290,7 @@ def test_destruction_is_recorded_in_both_chains_and_the_sink(tmp_path: Path) -> 
     paths = Paths(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
     paths.ensure()
     manager = EngagementManager(paths, sink=sink)
-    manager.create("demo", scope=Scope(allowed=["10.10.20.5"]), uid=1000, gid=1000)
+    manager.create("demo", scope=Scope(allowed=["10.10.20.5"]), uid=TEST_UID, gid=TEST_GID)
     manager.archive("demo")
     manager.destroy("demo", force=True)
 
@@ -319,7 +320,7 @@ def test_a_failing_sink_prevents_destruction(tmp_path: Path) -> None:
     paths = Paths(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
     paths.ensure()
     manager = EngagementManager(paths, sink=sink)
-    manager.create("demo", scope=Scope(allowed=["10.10.20.5"]), uid=1000, gid=1000)
+    manager.create("demo", scope=Scope(allowed=["10.10.20.5"]), uid=TEST_UID, gid=TEST_GID)
     manager.archive("demo")
 
     assert sink.root is not None
@@ -339,7 +340,7 @@ def test_a_vault_failure_prevents_destruction(tmp_path: Path) -> None:
     paths = Paths(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
     paths.ensure()
     EngagementManager(paths).create(
-        "demo", scope=Scope(allowed=["10.10.20.5"]), uid=1000, gid=1000
+        "demo", scope=Scope(allowed=["10.10.20.5"]), uid=TEST_UID, gid=TEST_GID
     )
     EngagementManager(paths).archive("demo")
 
@@ -348,7 +349,7 @@ def test_a_vault_failure_prevents_destruction(tmp_path: Path) -> None:
     configured = paths.with_vault(VaultPaths(root=vault_root, uid=424242, gid=424242))
     with pytest.raises(Exception) as excinfo:
         EngagementManager(
-            configured, vault=Vault(configured, runner_uid=1000)
+            configured, vault=Vault(configured, runner_uid=TEST_UID)
         ).destroy("demo", force=True)
     assert "424242" in str(excinfo.value)
     assert paths.engagement_dir("demo").is_dir()

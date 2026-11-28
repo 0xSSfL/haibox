@@ -10,6 +10,7 @@ import pytest
 
 from haibox.audit import AuditLog
 from haibox.errors import AuditError
+from tests.conftest import TEST_UID
 
 
 def test_append_and_verify(tmp_path: Path) -> None:
@@ -154,7 +155,7 @@ def test_a_vault_owned_chain_is_checked_before_it_is_read(tmp_path: Path) -> Non
     configured = paths.with_vault(VaultPaths(root=vault_root, uid=424242, gid=424242))
     log = AuditLog(
         configured.platform_audit_file(),
-        vault=Vault(configured, runner_uid=1000),
+        vault=Vault(configured, runner_uid=TEST_UID),
     )
     with pytest.raises(VaultError):
         log.read()
