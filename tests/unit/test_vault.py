@@ -13,6 +13,7 @@ from haibox.models import Scope, VaultSettings
 from haibox.paths import Paths
 from haibox.secrets import SecretStore
 from haibox.vault import Vault, vault_paths
+from tests.conftest import TEST_GID, TEST_UID
 
 VAULT_UID = 65532
 VAULT_GID = 65532
@@ -105,8 +106,8 @@ def test_migration_copies_verifies_and_removes_the_legacy_files(tmp_path: Path) 
     manager.create(
         "demo",
         scope=Scope(allowed=["10.10.20.5"]),
-        uid=1000,
-        gid=1000,
+        uid=TEST_UID,
+        gid=TEST_GID,
     )
     legacy_secrets = paths.secrets_file("demo")
     legacy_secrets.write_text('{"api_version": "haibox/v1", "secrets": {}}', encoding="utf-8")
@@ -137,7 +138,7 @@ def test_migration_copies_verifies_and_removes_the_legacy_files(tmp_path: Path) 
 def test_migration_refuses_to_overwrite_an_existing_vault_file(tmp_path: Path) -> None:
     paths = Paths(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
     paths.ensure()
-    EngagementManager(paths).create("demo", scope=Scope(), uid=1000, gid=1000)
+    EngagementManager(paths).create("demo", scope=Scope(), uid=TEST_UID, gid=TEST_GID)
     legacy = paths.secrets_file("demo")
     legacy.write_text("{}", encoding="utf-8")
 

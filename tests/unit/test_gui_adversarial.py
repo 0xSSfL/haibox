@@ -37,6 +37,7 @@ from haibox.models import Engagement, RuntimeSettings, Scope
 from haibox.paths import Paths
 from haibox.runtime.base import ContainerInfo, ExecResult
 from haibox.scope import scope_to_json
+from tests.conftest import TEST_GID, TEST_UID
 from tests.fakes import FakeRuntime
 
 ENGAGEMENT_ID = "gui-a"
@@ -65,8 +66,8 @@ def _engagement(
         container_name=container or f"haibox-{engagement_id}",
         network_name=f"haibox-{engagement_id}-net",
         network_mode="isolated",
-        uid=1000,
-        gid=1000,
+        uid=TEST_UID,
+        gid=TEST_GID,
         cpus=2.0,
         memory="2g",
         pids_limit=512,

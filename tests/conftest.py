@@ -6,6 +6,7 @@ CLI context or used directly by service tests.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -18,10 +19,13 @@ from haibox.models import HAIBOXConfig, Scope
 from haibox.paths import Paths
 from tests.fakes import FakeRuntime
 
-# A deterministic non-root identity keeps tests independent of the account
-# that runs pytest.  The fake runtime never uses the host UID.
-TEST_UID = 1000
-TEST_GID = 1000
+# The workspace is a host bind mount, so its owner must match the UID the
+# container would run as. Derive the test identity from the account running
+# pytest: a hardcoded 1000 passes on a developer laptop but fails on a CI
+# runner whose user has a different UID (the fake runtime never uses Docker,
+# but `ensure_workspace_ownership` still checks the host directory).
+TEST_UID = os.getuid()
+TEST_GID = os.getgid()
 
 
 @pytest.fixture

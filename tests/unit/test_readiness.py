@@ -14,7 +14,7 @@ from haibox.evidence import EvidenceStore
 from haibox.models import Scope
 from haibox.paths import Paths
 from haibox.utils.time import utc_now
-from tests.conftest import invoke
+from tests.conftest import TEST_GID, TEST_UID, invoke
 from tests.fakes import FakeRuntime
 
 
@@ -184,8 +184,8 @@ def test_up_opens_the_shell_in_the_engagement_it_started(
         "first",
         name="First",
         scope=Scope(allowed=["10.10.20.5"], allowed_ports=[443]),
-        uid=1000,
-        gid=1000,
+        uid=TEST_UID,
+        gid=TEST_GID,
         set_current=False,
     )
     # `current` points at a different engagement than the one `up` targets.
@@ -193,8 +193,8 @@ def test_up_opens_the_shell_in_the_engagement_it_started(
         "second",
         name="Second",
         scope=Scope(allowed=["10.10.20.6"], allowed_ports=[443]),
-        uid=1000,
-        gid=1000,
+        uid=TEST_UID,
+        gid=TEST_GID,
     )
 
     result = invoke(cli_runner, paths, "up", "first")
