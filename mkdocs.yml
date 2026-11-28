@@ -85,6 +85,7 @@ nav:
           - ADR-0014: adr/0014-transcripts-findings-and-retention.md
           - ADR-0015: adr/0015-image-inventory-and-delta-scan.md
           - ADR-0016: adr/0016-vault-identity-sink-and-scoped-egress.md
+          - ADR-0017: adr/0017-window-enforcement-in-the-matcher.md
 
 copyright: "© 2026 HAIBOX contributors · Built by 0xSSfL"
 

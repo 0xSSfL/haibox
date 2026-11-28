@@ -39,11 +39,18 @@ class ScopeMatcher:
     optional port allow-list is applied after the host match.  The rules
     themselves live in :mod:`haibox.matching`, which the egress proxy
     container imports directly.
+
+    A closed authorisation window denies every target.  ``now`` is a parameter
+    rather than a hidden clock read, so a caller decides what "now" means and a
+    test does not depend on the wall clock.  The window is enforced here, not
+    only in the CLI gates, because ``scope check`` is documented to gate a
+    script the same way the runtime gates a container: before this, an expired
+    engagement answered "allowed" to every target.
     """
 
-    def __init__(self, scope: Scope) -> None:
+    def __init__(self, scope: Scope, *, now: datetime | None = None) -> None:
         self.scope = scope
-        self._matcher = TargetMatcher(ScopeRules.from_scope(scope))
+        self._matcher = TargetMatcher(ScopeRules.from_scope(scope, now=now))
 
     def check(self, target: str, port: int | None = None) -> ScopeDecision:
         return self._matcher.check(target, port)
@@ -114,6 +121,18 @@ def check_scope_window(scope: Scope, now: datetime | None = None) -> ScopeWindow
             reason=f"scope authorisation expired at {scope.expires.isoformat()}",
         )
     return ScopeWindow(active=True, reason="scope window is open")
+
+
+def window_problem(scope: Scope, now: datetime | None = None) -> str | None:
+    """Return the reason a closed window denies, or ``None`` when it is open.
+
+    The matcher needs a reason rather than a window object: it runs inside the
+    egress proxy, which imports none of the platform, and a refusal has to
+    explain itself without the model.
+    """
+
+    window = check_scope_window(scope, now)
+    return None if window.active else window.reason
 
 
 @dataclass(frozen=True)

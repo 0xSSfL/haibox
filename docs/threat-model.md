@@ -299,7 +299,9 @@ into a runner, or exposed through process arguments.
 - audit redaction covers password/token/authorization/URL-userinfo patterns;
   one flag-name list drives both argv and text redaction, a flag with a
   separate value (`--password hunter2`) is redacted positionally, and an
-  inline value is redacted whole;
+  inline value is redacted whole; `-u`/`-U`/`--user`/`--username`/`--login`
+  and their inline forms are included because curl and netexec put a password
+  in the *user* value;
 - transcripts are opt-in and read through a no-follow descriptor; the redacted
   bytes are stored as evidence and the workspace copy is removed, so the only
   surviving copy is host-side and never rewritten in place;
@@ -308,11 +310,13 @@ into a runner, or exposed through process arguments.
 
 **Residual risk:** plaintext at rest; the operator account can read the file;
 a command that takes a secret on its command line can leak it to the process
-table or shell history. Redaction is pattern-based: a positional credential
-(`-u user:pass`) or a bespoke token format can survive a command log or a
-transcript, so a transcript must be treated as potentially sensitive even after
-redaction. A separate trusted identity and a broker-mediated
-secret injection path are planned (ADR-0002).
+table or shell history. Redaction is pattern-based: a bespoke token format or
+a short flag not in the shared list can survive a command log or a transcript,
+so a transcript must be treated as potentially sensitive even after
+redaction. In particular `-p` is deliberately not redacted because it means
+"port" in nmap, ssh, and nc, so `netexec ... -p <password>` still leaks. A
+separate trusted identity and a broker-mediated secret injection path are
+planned (ADR-0002).
 
 ### T10. Evidence tampering or loss
 

@@ -357,21 +357,34 @@ Authorization semantics that hold today, stated plainly:
   missing one.
 - The default profile is unchanged. `isolated` remains the default and the
   recommended profile.
-- **`scoped` does not provide external egress.** It is strictly more restrictive
-  than `isolated`: a runner cannot reach an out-of-scope address, and it also
-  cannot reach an authorized external one. Operators who need external targets
-  must not treat `scoped` as the supported path yet.
+- **`scoped` originally provided no external egress.** It is strictly more
+  restrictive than `isolated`: a runner cannot reach an out-of-scope address,
+  and it also could not reach an authorized external one. This remains true
+  for a runner that ignores proxy variables. ADR-0016 subsequently added a
+  **scope-enforcing userspace proxy** path, so authorized external access is
+  now possible *for tools that honour `HTTP_PROXY`/`HTTPS_PROXY`*. The runner
+  still has no route and no capability, and a tool that ignores the proxy
+  variables gets no egress at all. The proxy is HTTP/CONNECT-only: no SOCKS,
+  no UDP, no raw TCP or ICMP, so even a cooperative `nmap -sU`, `nmap -sS`,
+  `netexec`, or `impacket` workflow cannot use it. That is a capability gap,
+  not a leak; see ADR-0016's limits.
 - Hostname scopes stay advisory-only for `isolated` and are refused for `scoped`
   at creation time, not only in the generator.
 - This is **not** yet a complete ADR-0003 layer 4. The open items are recorded in
-  `docs/roadmap.md`: negative integration tests against a root-capable Docker
-  host, proof that Docker's own `FORWARD` rules cannot accept traffic this table
-  drops, and a controlled egress design that Docker bridge semantics permit.
+  `docs/roadmap.md`: proof that Docker's own `FORWARD` rules cannot accept
+  traffic this table drops on an egress-capable bridge (the current negative
+  tests use `--internal`, where "blocked" is indistinguishable from "no
+  route"), excluded-host and port-pin controls, and a packet-level host-bound
+  bypass test.
 
 ## Alternatives considered
 
-- **Proxy HTTP through the gateway.** Rejected by ADR-0003: it fails for
-  non-HTTP tools and does not cover raw sockets.
+- **Proxy HTTP through the gateway.** Rejected by ADR-0003 as a *general*
+  scope-enforcement mechanism: it fails for non-HTTP tools and does not cover
+  raw sockets. ADR-0016 later adopted it for the narrower purpose it can
+  serve — authorized HTTP/CONNECT egress for tools that honour the proxy
+  variables — while keeping the runner routeless and capability-free. It does
+  not replace network-layer enforcement for raw sockets.
 - **Give the runner the host bridge as its gateway and filter on the host.**
   Rejected at first because it cannot express "the only route is the gateway".
   The empirical tests then showed no Docker bridge design *can* express that, so
