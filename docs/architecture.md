@@ -114,6 +114,13 @@ An engagement is a directory:
 `Paths.engagement_dir` validates every engagement ID before joining it to the
 data directory. A tampered `current` pointer cannot escape the data directory.
 
+`haibox audit export` streams the two chains as NDJSON for a SIEM collector.
+It verifies the same rows it emits, re-redacts every value on the way out, and
+never mounts or writes inside a runner. The optional `--output` file is host-only
+and mode 0600. This is the Exegol Sentinel event-stream capability reimplemented
+against HAIBOX's own tamper-evident chains: the export carries the hashes and
+links so the collector can verify provenance independently.
+
 ### 3.4 Scope (`scope.py`)
 
 Scope entries may be IP addresses, CIDR networks, hostnames, wildcard
