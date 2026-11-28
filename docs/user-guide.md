@@ -362,6 +362,28 @@ of the local chain, or corrupt (including a torn trailing line from an
 interrupted write). It never rewrites the copy, because that would destroy
 evidence; the operator has to decide which copy is authoritative.
 
+### 7.8.1 `audit export` (SIEM ingestion)
+
+```bash
+uv run haibox audit export                         # platform chain, NDJSON to stdout
+uv run haibox audit export --engagement my-lab     # one engagement, including commands
+uv run haibox audit export -o /mnt/siem/haibox.ndjson
+```
+
+The export is a read-only newline-delimited JSON stream for a collector. Each
+row carries `format: haibox-audit-export/v1`, `kind` (`audit` or `command`),
+`source` (the chain name), and the original sequence, hashes, and links, so the
+collector can verify the chain without trusting this workstation. Both chains
+are verified on the exact rows that are emitted: a broken audit chain, a broken
+command chain, or a missing command back-link produces no output and a non-zero
+exit. Every value is redacted again on export, so a historical row written
+before a redaction fix cannot leak a credential.
+
+With `--output`, the same bytes are also written to a host file with mode
+0600; a symbolic link or non-regular target is refused. The export is host-only
+and never mounts anything into a runner. It records `audit.exported` in the
+audit chain after a successful write.
+
 ### 7.9 `vault`
 
 The `haibox-vault` identity owns the secret stores and the audit chains, so

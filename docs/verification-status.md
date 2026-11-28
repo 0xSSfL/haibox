@@ -97,6 +97,8 @@ as working until the corresponding row has a recorded result.
 | Image inventory | Implemented 2026-11-17 (ADR-0015); unit tests cover canonical digests, metadata validation, comparison cases, strict version parsing, the opt-in rule, all six catalog manifests, the CLI command and its symlink refusal. No image was built |
 | Scheduled rebuild + delta scan | Implemented 2026-11-17 (ADR-0015); unit tests cover delta with and without a baseline, an image mismatch as exit 2, strict secret rows, the coverage wrapper with and without scanner stderr, new/resolved/unchanged, severity filtering, stable ids, a below-gate to above-gate escalation counted as new, a refusal to compare different images, and malformed rows raising instead of reporting a clean scan. The workflow has never run, and no baseline file is committed, so the gate is inactive and says so |
 
+| Audit export (SIEM NDJSON) | Implemented 2026-11-28: `haibox audit export` verifies the audit chain and, for an engagement, the command chain and its back-links on the exact rows emitted, re-redacts every value, and refuses to produce partial output from a broken chain. Unit-tested (12 tests) including a legacy unredacted row, a broken hash chain, a broken command chain, a missing back-link, a symlink output target, and CLI stream/file output. Not exercised against a real SIEM collector |
+
 ## Related Documentation
 
 - [User Guide](user-guide.md)

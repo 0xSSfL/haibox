@@ -204,8 +204,18 @@ class CommandLog:
             return entries[-limit:] if limit else []
         return entries
 
-    def verify(self, audit: AuditLog | None = None) -> CommandLogVerification:
-        """Verify the log's own chain and, when given, its audit back-links."""
+    def verify(
+        self,
+        audit: AuditLog | None = None,
+        *,
+        audit_entries: list[dict[str, Any]] | None = None,
+    ) -> CommandLogVerification:
+        """Verify the log's own chain and, when given, its audit back-links.
+
+        Callers that also consume the audit rows should pass the same rows they
+        verified: reading twice lets a change between the reads supply
+        unverified back-links.
+        """
 
         entries = self.read()
         previous = GENESIS_HASH
@@ -242,14 +252,18 @@ class CommandLog:
         # intact: a re-hashed audit log could otherwise vouch for a rewritten
         # command log entry by entry.
         # One read for both the verdict and the back-links.
+        def _links() -> list[dict[str, Any]]:
+            return audit.read() if audit_entries is None else audit_entries
+
         try:
-            audit_entries = audit.read()
+            links = _links()
         except AuditError as exc:
             audit_state = AuditVerification(
                 valid=False, entries=0, last_hash=GENESIS_HASH, error=str(exc)
             )
+            links = []
         else:
-            audit_state = audit.verify(audit_entries)
+            audit_state = audit.verify(links)
         if not audit_state.valid:
             return CommandLogVerification(
                 valid=False,
@@ -261,7 +275,7 @@ class CommandLog:
 
         by_id = {str(entry.get("id")): entry for entry in entries}
         recorded: dict[str, int] = {}
-        for audit_entry in audit_entries:
+        for audit_entry in links:
             if audit_entry.get("event") != COMMAND_EVENT:
                 continue
             data = audit_entry.get("data")

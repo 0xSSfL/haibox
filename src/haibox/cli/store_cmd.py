@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import typer
@@ -16,6 +18,7 @@ from haibox.commandlog import CommandLog
 from haibox.engagement import EngagementManager
 from haibox.errors import HAIBOXError
 from haibox.evidence import DEFAULT_SEARCH_BYTES, EvidenceStore
+from haibox.exports import export_chain
 from haibox.models import Engagement
 from haibox.retention import PrunedEntry, gib, prune_evidence, stale_evidence
 from haibox.secrets import SecretStore
@@ -454,6 +457,64 @@ def _local_chain(obj: AppContext, chain: str) -> AuditLog:
     if chain == "platform":
         return obj.audit_log(None, chain="platform")
     return obj.audit_log(chain, chain=chain)
+
+
+def _write_export(path: Path, text: str) -> None:
+    """Write an export file without following links or replacing a directory."""
+
+    if path.is_symlink():
+        raise HAIBOXError(f"export path must not be a symbolic link: {path}")
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
+        fd = os.open(path, flags, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise HAIBOXError(f"export path must be a regular file: {path}")
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as handle:
+                handle.truncate(0)
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise HAIBOXError(f"cannot write audit export to {path}: {exc}") from exc
+
+
+@audit_app.command("export")
+def audit_export(
+    ctx: typer.Context,
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Also write the export to this host file (mode 0600)."
+    ),
+    engagement_id: str | None = typer.Option(
+        None, "--engagement", help="Export this engagement instead of the platform chain."
+    ),
+) -> None:
+    """Stream a verified, redacted NDJSON event export for a SIEM.
+
+    Both chains are verified on the same rows that are emitted; a broken or
+    edited chain produces no output. Command rows are included for an
+    engagement. The export is read-only and never touches a runner.
+    """
+
+    obj = get_context(ctx)
+    engagement, _path = _audit_path(obj, engagement_id)
+    source = engagement.id if engagement is not None else "platform"
+    audit = _audit_log(obj, engagement.id if engagement else None)
+    commands = (
+        CommandLog(obj.paths.commands_file(engagement.id)) if engagement is not None else None
+    )
+    text = export_chain(audit, commands=commands, source=source)
+    if output is not None:
+        _write_export(output, text)
+    obj.audit(
+        "audit.exported",
+        engagement=engagement.id if engagement else None,
+        data={"source": source, "bytes": len(text.encode("utf-8"))},
+    )
+    typer.echo(text, nl=False)
 
 
 @audit_app.command("sink-status")
