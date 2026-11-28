@@ -152,6 +152,14 @@ def engagement_init(
         "--network",
         help="Override the profile network mode: isolated, scoped, or none.",
     ),
+    require_vpn: str = typer.Option(
+        "local",
+        "--require-vpn",
+        help=(
+            "Require a verified VPN gateway for this named profile before a "
+            "runner can start. Runner routing is not implemented."
+        ),
+    ),
     no_current: bool = typer.Option(False, "--no-current", help="Do not set as current."),
 ) -> None:
     """Create an engagement with a frozen runtime configuration."""
@@ -197,6 +205,7 @@ def engagement_init(
             egress_proxy=egress_proxy,
             egress_port=egress_port,
             network_mode=network,
+            vpn_provider=require_vpn,
             authorized_by=authorized_by,
             authorization_ref=authorization_ref,
             not_before=not_before_at,
@@ -217,6 +226,11 @@ def engagement_init(
     console.print(f"  scope:     {obj.paths.scope_file(engagement.id)}")
     console.print(f"  container: {engagement.runtime.container_name}")
     console.print(f"  scope hash: {engagement.scope_hash}")
+    if engagement.vpn_provider != "local":
+        console.print(
+            f"  VPN requirement: {engagement.vpn_provider} "
+            "(runner start requires a verified gateway; routing is not implemented)"
+        )
 
 
 @engagement_app.command("usage")

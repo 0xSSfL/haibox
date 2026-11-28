@@ -451,8 +451,11 @@ While the runtime exists, these invariants hold:
 - **No AI broker.** It remains deferred until a restricted broker exists.
 - **VPN routing is not implemented.** Host-only profile storage and a separate
   gateway lifecycle exist, but the gateway image is not built and runner
-  traffic is not routed through it. Transparent routing and the kill switch
-  require negative tests before they can be claimed.
+  traffic is not routed through it. A verified gateway state now gates runner
+  start for engagements that name a VPN, but that gate proves the tunnel only
+  in the gateway namespace: it does not route runner traffic through it.
+  Transparent routing, DNS handling, and the kill switch require negative
+  tests before they can be claimed (ADR-0018).
 - **No public name.** "HAIBOX" is a temporary internal codename.
 
 ## 8. Deferred components
@@ -472,7 +475,10 @@ into the runner. The gateway may receive `NET_ADMIN` and `/dev/net/tun`; the
 runner never does. Engagement runners attach to an internal network whose only
 route is the gateway. If the tunnel drops, the gateway removes the route;
 runners have no fallback path. Kill-switch behaviour must be tested, not
-assumed. See ADR-0007.
+assumed. Today, `haibox/vpn_gate.py` only verifies the gateway's own tunnel
+state and refuses to start a VPN-bound runner when that state is missing or
+unverified; the attachment, kill switch, and DNS controls are not implemented.
+See ADR-0007 and ADR-0018.
 
 ### Default-deny network policy
 

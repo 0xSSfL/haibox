@@ -19,6 +19,7 @@
 | [0015](0015-image-inventory-and-delta-scan.md) | Image inventory and the scheduled delta scan gate | Accepted; unit-verified |
 | [0016](0016-vault-identity-sink-and-scoped-egress.md) | Vault identity, off-VM sink, workspace quotas, scoped egress | Accepted; vault/sink/egress implemented in M2; workspace quota refused as a release blocker |
 | [0017](0017-window-enforcement-in-the-matcher.md) | Enforce the scope window in the matcher, not only in runner gates | Accepted; implemented and unit-verified |
+| [0018](0018-verified-vpn-gate.md) | A verified VPN tunnel gates runner start, not `vpn up` | Accepted; implemented and unit-verified |
 
 An ADR is required for any change that weakens a security invariant listed in
 `SECURITY.md`. Supersede an ADR with a new record; do not edit history.
