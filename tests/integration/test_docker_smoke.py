@@ -21,6 +21,7 @@ from collections.abc import Iterator
 
 import pytest
 
+from haibox.custom_tools import add_tool, initialize
 from haibox.engagement import EngagementManager
 from haibox.errors import HAIBOXError
 from haibox.models import DockerSettings, Healthcheck, Scope
@@ -115,6 +116,66 @@ def test_container_isolation_shape(runtime: DockerCli, engagement) -> None:
             ["/bin/sh", "-c", host_only_script],
         )
         assert host_only.ok, "a host-only directory leaked into the container"
+    finally:
+        if runtime.inspect_container_optional(spec.name) is not None:
+            runtime.remove_container(spec.name, force=True)
+        if spec.network != "none" and runtime.network_exists(spec.network):
+            runtime.network_remove(spec.network)
+
+
+def test_custom_tools_are_mounted_read_only_and_on_path(
+    runtime: DockerCli, engagement
+) -> None:
+    """A registered tool is reachable, on PATH, and cannot write its mount."""
+
+    manager, paths, created = engagement
+    initialize(paths)
+    source = paths.data_dir / "integration-tool"
+    source.write_text("#!/bin/sh\necho integration-custom-tool\n", encoding="utf-8")
+    add_tool(paths, "integration-tool", source)
+
+    spec = ContainerSpec.from_engagement(created, paths)
+    test_image = os.environ.get("HAIBOX_TEST_IMAGE")
+    if test_image:
+        spec = dataclasses.replace(
+            spec,
+            image=test_image,
+            labels={**spec.labels, "haibox.image": test_image},
+        )
+    if not runtime.image_exists(spec.image):
+        pytest.skip(
+            f"image {spec.image} is not present; build it or set HAIBOX_TEST_IMAGE "
+            "to an already-present image"
+        )
+    assert spec.custom_tools == paths.custom_tools_dir
+
+    try:
+        runtime.create_container(spec)
+        runtime.start_container(spec.name)
+
+        run = runtime.exec_capture(spec.name, ["integration-tool"])
+        assert run.ok, run.stderr
+        assert run.stdout.strip() == "integration-custom-tool"
+
+        path = runtime.exec_capture(spec.name, ["/bin/sh", "-c", "echo $PATH"])
+        assert path.ok
+        assert path.stdout.strip().startswith("/opt/haibox/custom-tools/bin:")
+
+        env = runtime.exec_capture(
+            spec.name, ["/bin/sh", "-c", "echo $HAIBOX_CUSTOM_TOOLS"]
+        )
+        assert env.stdout.strip() == "/opt/haibox/custom-tools"
+
+        read_only = runtime.exec_capture(
+            spec.name,
+            [
+                "/bin/sh",
+                "-c",
+                "touch /opt/haibox/custom-tools/bin/blocked 2>/dev/null; "
+                "test ! -e /opt/haibox/custom-tools/bin/blocked",
+            ],
+        )
+        assert read_only.ok, "the custom tools mount is writable"
     finally:
         if runtime.inspect_container_optional(spec.name) is not None:
             runtime.remove_container(spec.name, force=True)
