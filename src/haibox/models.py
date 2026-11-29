@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from datetime import UTC, datetime
@@ -399,6 +400,12 @@ class VpnProfile(StrictModel):
     type: Literal["wireguard", "openvpn"]
     description: str = ""
     config_file: str = "vpn.conf"
+    # ``full`` requires the default route through the tunnel; ``split`` requires
+    # the declared private routes through it and no default route off it. HTB
+    # and THM are split-tunnel lab VPNs: they push lab routes, not a default
+    # route, so a full-tunnel-only gate would refuse a healthy connection.
+    mode: Literal["full", "split"] = "full"
+    routes: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -420,6 +427,31 @@ class VpnProfile(StrictModel):
     @classmethod
     def _clean_description(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("routes")
+    @classmethod
+    def _valid_routes(cls, values: list[str]) -> list[str]:
+        normalised: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            raw = value.strip()
+            try:
+                network = ipaddress.ip_network(raw, strict=True)
+            except ValueError as exc:
+                raise ValueError(f"invalid VPN route CIDR: {value!r}") from exc
+            if not network.is_private:
+                raise ValueError(f"VPN route must be a private CIDR: {value!r}")
+            text = str(network)
+            if text not in seen:
+                seen.add(text)
+                normalised.append(text)
+        return normalised
+
+    @model_validator(mode="after")
+    def _split_requires_routes(self) -> VpnProfile:
+        if self.mode == "split" and not self.routes:
+            raise ValueError("a split-tunnel VPN profile requires at least one --route")
+        return self
 
 
 class Profile(StrictModel):

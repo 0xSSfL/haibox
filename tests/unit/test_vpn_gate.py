@@ -143,7 +143,7 @@ def test_verify_tunnel_probes(tmp_path: Path) -> None:
     result = verify_gateway(cli, spec)
     assert result.ready is False
     assert result.checks["tunnel_interface"] is False
-    assert result.checks["default_route"] is False
+    assert result.checks["routes"] is False
     assert result.checks["exit_ip"] is False
 
 
@@ -284,3 +284,100 @@ def test_engagement_init_can_record_a_vpn_requirement(
     )
     assert result.exit_code == 0, result.output
     assert "VPN requirement: lab" in result.output
+
+
+def test_split_accepts_lab_routes_without_a_default_route(tmp_path: Path) -> None:
+    spec = VpnGatewaySpec(
+        profile_name="htb",
+        vpn_type="openvpn",
+        config_file=_source(tmp_path),
+        mode="split",
+        routes=("10.10.10.0/24", "10.129.0.0/16"),
+    )
+    cli = FakeRuntime()
+    cli.create_vpn_gateway(spec)
+    cli.start_container(spec.name)
+    cli.exec_results.extend(
+        [
+            _ok("tun0: <POINTOPOINT>"),
+            _ok(
+                "10.10.10.0/24 via 10.10.16.1 dev tun0\n"
+                "10.129.0.0/16 via 10.10.16.1 dev tun0\n"
+                "192.168.1.0/24 dev eth0 proto kernel scope link"
+            ),
+            _ok(""),
+            _ok("203.0.113.10"),
+        ]
+    )
+    result = verify_gateway(cli, spec)
+    assert result.ready is True, result.details
+    assert result.checks["routes"] is True
+
+
+def test_split_rejects_a_lab_route_via_the_host_bridge(tmp_path: Path) -> None:
+    spec = VpnGatewaySpec(
+        profile_name="htb",
+        vpn_type="openvpn",
+        config_file=_source(tmp_path),
+        mode="split",
+        routes=("10.10.10.0/24",),
+    )
+    cli = FakeRuntime()
+    cli.create_vpn_gateway(spec)
+    cli.start_container(spec.name)
+    cli.exec_results.extend(
+        [
+            _ok("tun0: <POINTOPOINT>"),
+            _ok("10.10.10.0/24 dev eth0 scope link"),
+            _ok(""),
+            _ok("203.0.113.10"),
+        ]
+    )
+    result = verify_gateway(cli, spec)
+    assert result.ready is False
+    assert result.checks["routes"] is False
+    assert "not via tunnel" in result.details["routes"]
+
+
+def test_split_accepts_a_wider_tunnel_route(tmp_path: Path) -> None:
+    spec = VpnGatewaySpec(
+        profile_name="htb",
+        vpn_type="openvpn",
+        config_file=_source(tmp_path),
+        mode="split",
+        routes=("10.10.10.0/24",),
+    )
+    cli = FakeRuntime()
+    cli.create_vpn_gateway(spec)
+    cli.start_container(spec.name)
+    cli.exec_results.extend(
+        [
+            _ok("tun0: <POINTOPOINT>"),
+            _ok("10.10.0.0/16 via 10.10.16.1 dev tun0"),
+            _ok(""),
+            _ok("203.0.113.10"),
+        ]
+    )
+    assert verify_gateway(cli, spec).ready is True
+
+
+def test_split_default_route_via_tunnel_satisfies_the_requirement(tmp_path: Path) -> None:
+    spec = VpnGatewaySpec(
+        profile_name="htb",
+        vpn_type="openvpn",
+        config_file=_source(tmp_path),
+        mode="split",
+        routes=("10.10.10.0/24",),
+    )
+    cli = FakeRuntime()
+    cli.create_vpn_gateway(spec)
+    cli.start_container(spec.name)
+    cli.exec_results.extend(
+        [
+            _ok("tun0: <POINTOPOINT>"),
+            _ok("default via 10.10.16.1 dev tun0"),
+            _ok(""),
+            _ok("203.0.113.10"),
+        ]
+    )
+    assert verify_gateway(cli, spec).ready is True

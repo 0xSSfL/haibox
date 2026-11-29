@@ -404,7 +404,8 @@ is attributable in the audit log.
 
 - host-only VPN profile store and CLI (done, unit-tested);
 - separate gateway specification and lifecycle (done, unit-tested);
-- fail-closed gateway verification and runner-start gate (done, unit-tested, ADR-0018);
+- fail-closed gateway verification and runner-start gate, including full and
+  split-tunnel lab routes (done, unit-tested, ADR-0018);
 - gateway image definition (`haibox/vpn-gateway`);
 - WireGuard and OpenVPN adapters;
 - runner attachment to the gateway;

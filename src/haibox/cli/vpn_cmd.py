@@ -41,6 +41,14 @@ def vpn_add(
         ..., "--config", help="Path to the WireGuard or OpenVPN configuration."
     ),
     description: str = typer.Option("", "--description", help="Profile description."),
+    mode: str = typer.Option(
+        "full", "--mode", help="full (default route via tunnel) or split (lab routes only)."
+    ),
+    route: list[str] | None = typer.Option(
+        None,
+        "--route",
+        help="Private CIDR that must use the tunnel in split mode. Repeatable.",
+    ),
     force: bool = typer.Option(False, "--force", help="Replace an existing profile."),
 ) -> None:
     """Store and validate a host-only VPN profile."""
@@ -55,14 +63,21 @@ def vpn_add(
         config,
         description=description,
         force=force,
+        mode=mode,
+        routes=list(route or []),
     )
     obj.audit(
         "vpn.profile.added",
-        data={"profile": profile.name, "type": profile.type},
+        data={
+            "profile": profile.name,
+            "type": profile.type,
+            "mode": profile.mode,
+            "routes": profile.routes,
+        },
     )
     console.print(
-        f"VPN profile [bold]{profile.name}[/bold] stored as {profile.type}. "
-        "The configuration file is host-only and was not displayed."
+        f"VPN profile [bold]{profile.name}[/bold] stored as {profile.type} "
+        f"({profile.mode} tunnel). The configuration file is host-only and was not displayed."
     )
 
 
