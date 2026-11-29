@@ -470,11 +470,12 @@ While the runtime exists, these invariants hold:
   check; strict enforcement (a filesystem project quota on a dedicated volume)
   is an open release blocker. `haibox container stats` still reports workspace
   usage for visibility.
-- **No live AI broker.** The broker enforcement core and CLI exist and are
-  unit-verified (ADR-0020): a per-engagement ceiling that can never be
+- **No live AI lane.** The broker enforcement core and local socket are built
+  and unit-verified (ADR-0020): a per-engagement ceiling that can never be
   `exploit`, a deny-by-default allowlist that refuses mutating operations, and
-  a constant-time bearer check against a stored digest. The socket transport,
-  the model adapter, and the AI runner image are not built, so no AI lane can
+  a constant-time bearer check against a stored digest. The socket accepts
+  only the owner and dispatches only registered read-only host-state handlers.
+  The model adapter and AI runner image are not built, so no AI lane can
   actually run; the manual lane is unchanged.
 - **VPN routing is not implemented.** Host-only profile storage and a separate
   gateway lifecycle exist, and the trusted gateway image was built and verified
@@ -498,10 +499,13 @@ lane remains independent.
 The decision layer of that broker is built (ADR-0020, `haibox.broker`): a
 pure, socket-free predicate that refuses anything above the engagement ceiling,
 refuses `exploit` outright, refuses mutating operations, and authenticates a
-bearer token against a stored SHA-256 digest in constant time. What is **not**
-built is the transport (socket and accept loop), the model adapter, and the AI
-runner image; `haibox broker` is the host-side control surface for the
-decision layer alone.
+bearer token against a stored SHA-256 digest in constant time. The local
+transport is also built (`haibox.broker_socket`): a Unix socket owned by the
+calling user, with bounded requests and an explicitly registered dispatcher
+that has no generic passthrough. What is **not** built is the model adapter,
+the AI runner image, and a `run` handler over the socket; `haibox broker` is
+the host-side control surface for the decision layer and the read-only
+handlers.
 
 ### VPN gateway
 

@@ -1,7 +1,8 @@
 # ADR-0020: The AI broker enforces a policy ceiling, never a Docker socket
 
-- Status: Accepted; enforcement core and CLI implemented, unit-verified
-  2026-11-29; the socket transport and model adapter are not implemented
+- Status: Accepted; enforcement core and local socket transport implemented
+  and unit-verified 2026-11-29; the model adapter and AI runner image are not
+  implemented
 - Date: 2026-11-29
 - Related: ADR-0004 (defer AI and VPN), ADR-0012 (scoped enforcement),
   ADR-0013 (action classes and the command log), ADR-0016 (egress proxy)
@@ -59,6 +60,18 @@ writes the digest, `show` prints the policy, `verify` checks a presented
 token, and `decide` evaluates one request and exits non-zero on refusal.
 Every state-changing call appends an audit entry.
 
+The transport (`haibox.broker_socket.BrokerServer`) is a local Unix-domain
+socket, never a TCP port and never a Docker socket. The socket is mode 0600
+in an owner-controlled 0700 directory, the peer is authenticated with
+`SO_PEERCRED`, and each connection carries one bounded JSON request. The
+server calls `require_broker_request` before it calls anything else, then
+passes the validated request to a `BrokerDispatcher`. Handlers are registered
+explicitly by name; there is no generic command passthrough, and an operation
+without a handler is refused after the policy check. Only read-only host-state
+handlers are registered today (`engagement.status`, `scope.show`,
+`container.status`); `run` is deliberately absent until a separate AI runner
+image exists. `haibox broker serve [--once]` starts the socket.
+
 ## Consequences
 
 - The M4 ceiling rule is now an executable predicate with tests, not a
@@ -70,10 +83,10 @@ Every state-changing call appends an audit entry.
   already allows, but it is still a bearer token: a client that leaks it
   leaks its own authority until `broker init --force` rotates it. There is
   no per-request signing or expiry yet.
-- **Not implemented, and not claimed:** there is no socket, no accept loop,
-  no model adapter, and no AI runner image. Nothing in this change starts a
-  socket or talks to a model. The manual lane is unchanged and stays fully
-  functional with the broker unused.
+- **Not implemented, and not claimed:** there is no model adapter, no AI
+  runner image, and no `run` handler over the socket. Nothing in this change
+  talks to a model or runs a command in a container. The manual lane is
+  unchanged and stays fully functional with the broker unused.
 - The action classes are recorded in the command log (ADR-0013); the broker's
   own decisions are recorded in the audit chain, so a refusal is auditable
   too.
