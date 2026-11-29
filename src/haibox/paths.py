@@ -120,6 +120,14 @@ class Paths:
         return self.data_dir / "vpn"
 
     @property
+    def custom_tools_dir(self) -> Path:
+        return self.config_dir / "custom-tools"
+
+    @property
+    def custom_tools_manifest_file(self) -> Path:
+        return self.custom_tools_dir / "custom-tools.yaml"
+
+    @property
     def vault_dir(self) -> Path:
         """The default root of the `haibox-vault` storage.
 

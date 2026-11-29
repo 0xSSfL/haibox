@@ -502,6 +502,60 @@ class Profile(StrictModel):
         return values
 
 
+class CustomTool(StrictModel):
+    """A host-provided tool exposed read-only inside engagement runners."""
+
+    name: str
+    file: str
+    description: str = ""
+    sha256: str
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        if not _NAME_RE.fullmatch(value):
+            raise ValueError("invalid custom tool name")
+        return value
+
+    @field_validator("file")
+    @classmethod
+    def _valid_file(cls, value: str) -> str:
+        if value.startswith("/") or ".." in Path(value).parts:
+            raise ValueError("custom tool file must stay inside bin/")
+        parts = value.split("/")
+        if len(parts) != 2 or parts[0] != "bin":
+            raise ValueError("custom tool file must be 'bin/<name>'")
+        if not _NAME_RE.fullmatch(parts[1]):
+            raise ValueError("invalid custom tool file name")
+        return value
+
+    @field_validator("sha256")
+    @classmethod
+    def _valid_sha256(cls, value: str) -> str:
+        if not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("custom tool sha256 must be lowercase hex")
+        return value
+
+    @model_validator(mode="after")
+    def _file_matches_name(self) -> CustomTool:
+        if self.file != f"bin/{self.name}":
+            raise ValueError("custom tool file must be bin/<tool name>")
+        return self
+
+
+class CustomToolsManifest(StrictModel):
+    api_version: Literal["haibox/v1"] = "haibox/v1"
+    kind: Literal["CustomTools"] = "CustomTools"
+    tools: list[CustomTool] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_names(self) -> CustomToolsManifest:
+        names = [tool.name for tool in self.tools]
+        if len(names) != len(set(names)):
+            raise ValueError("custom tool names must be unique")
+        return self
+
+
 class ImageTool(StrictModel):
     name: str
     version: str

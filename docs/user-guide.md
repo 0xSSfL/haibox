@@ -135,6 +135,7 @@ is omitted.
 | **Secret** | Host-side key/value store, mode 0600, plaintext at rest. Values are never printed by the CLI. |
 | **Audit** | Hash-chained JSONL. Every mutation and Docker command is appended; `audit verify` checks the chain. |
 | **Image definition** | `images/<name>/Dockerfile` plus `manifest.yaml` with a pinned base digest, snapshot, tool versions, and verification commands. |
+| **Custom tools** | A host-only directory at `<config_dir>/custom-tools/` mounted read-only into every runner at `/opt/haibox/custom-tools`; `bin/` is prepended to `PATH`. HAIBOX never executes these tools on the host. |
 
 ### Engagement lifecycle
 
@@ -443,7 +444,27 @@ switch are **not** implemented:
 even a verified gateway does not carry runner traffic. An engagement created
 with `--require-vpn NAME` refuses to start until that gateway is verified.
 
-### 7.12 `gui`
+### 7.12 `custom-tools`
+
+| Command | Purpose |
+|---|---|
+| `init` | Create `custom-tools/`, `bin/`, `share/`, and an empty manifest. |
+| `add NAME SOURCE [--description TEXT] [--force]` | Copy a regular host file into `bin/NAME` (mode 0755) and record its SHA-256 digest. |
+| `list` / `--json` | Show registered tool names, paths, descriptions, and truncated digests. |
+| `remove NAME [--yes]` | Remove the registered tool and its file. |
+| `path` | Print the host custom-tools directory. |
+| `verify` | Structurally verify directories, symlinks, permissions, and digests without executing anything. |
+| `check-reader --uid UID --gid GID` | Check that a runner identity can read the mounted files. |
+
+These tools are available to all profiles. Put self-contained executables in
+`bin/` or data in `share/`; the image supplies interpreters and libraries.
+HAIBOX refuses symlinks, files larger than 64 MiB, invalid names, and paths
+outside `bin/`. It does not run setup scripts on the host or modify a runner
+image. Container create/start fail closed if the directory is broken or the
+runner UID/GID cannot read it. Root `--json` goes before the subcommand, for
+example `haibox --json custom-tools list`.
+
+### 7.13 `gui`
 
 | Command | Purpose |
 |---|---|

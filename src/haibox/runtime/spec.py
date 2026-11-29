@@ -84,6 +84,7 @@ class ContainerSpec:
     workspace_quota: str = ""
     hostname: str = ""
     sleep_command: tuple[str, ...] = ("/bin/sh", "-c", "exec sleep infinity")
+    custom_tools: Path | None = None
 
     def __post_init__(self) -> None:
         if not _IMAGE_RE.fullmatch(self.image) or self.image.startswith("-"):
@@ -141,6 +142,16 @@ class ContainerSpec:
                 )
             if path.is_symlink():
                 raise ValidationError(f"{label} path must not be a symbolic link")
+        if self.custom_tools is not None:
+            custom = self.custom_tools
+            if not custom.is_absolute():
+                raise ValidationError("custom tools path must be absolute")
+            if "," in str(custom):
+                raise ValidationError("custom tools path must not contain a comma")
+            if custom.is_symlink():
+                raise ValidationError("custom tools path must not be a symbolic link")
+            if not custom.is_dir():
+                raise ValidationError(f"custom tools path does not exist: {custom}")
         if not self.workspace.is_dir():
             raise ValidationError(f"workspace does not exist: {self.workspace}")
         if not self.scope_file.is_file():
@@ -155,6 +166,19 @@ class ContainerSpec:
     def from_engagement(cls, engagement: Engagement, paths: Paths) -> ContainerSpec:
         runtime = engagement.runtime
         network = "none" if runtime.network_mode == "none" else runtime.network_name
+        environment = dict(runtime.environment)
+        from haibox.custom_tools import (
+            CUSTOM_TOOLS_BIN_CONTAINER_PATH,
+            CUSTOM_TOOLS_CONTAINER_PATH,
+            DEFAULT_RUNNER_PATH,
+            custom_tools_available,
+        )
+
+        custom_tools = paths.custom_tools_dir if custom_tools_available(paths) else None
+        if custom_tools is not None:
+            path_value = environment.get("PATH") or DEFAULT_RUNNER_PATH
+            environment["PATH"] = f"{CUSTOM_TOOLS_BIN_CONTAINER_PATH}:{path_value}"
+            environment["HAIBOX_CUSTOM_TOOLS"] = CUSTOM_TOOLS_CONTAINER_PATH
         return cls(
             image=engagement.image,
             name=runtime.container_name,
@@ -167,11 +191,12 @@ class ContainerSpec:
             memory=runtime.memory,
             pids_limit=runtime.pids_limit,
             capabilities=list(runtime.capabilities),
-            environment=dict(runtime.environment),
+            environment=environment,
             labels=labels_for(engagement.id, engagement.profile, engagement.image),
             network_profile=runtime.network_mode,
             healthcheck=runtime.healthcheck,
             workspace_quota=runtime.workspace_quota,
+            custom_tools=custom_tools,
         )
 
     def to_create_args(self) -> list[str]:
@@ -250,6 +275,18 @@ class ContainerSpec:
                 "--mount",
                 f"type=bind,source={self.scope_file},"
                 "target=/etc/haibox/scope.json,readonly",
+            ]
+        )
+        if self.custom_tools is not None:
+            args.extend(
+                [
+                    "--mount",
+                    f"type=bind,source={self.custom_tools},"
+                    "target=/opt/haibox/custom-tools,readonly",
+                ]
+            )
+        args.extend(
+            [
                 "--entrypoint",
                 self.sleep_command[0],
                 self.image,
@@ -265,6 +302,7 @@ class ContainerSpec:
             "network": self.network,
             "workspace": str(self.workspace),
             "scope_file": str(self.scope_file),
+            "custom_tools": str(self.custom_tools) if self.custom_tools else None,
             "uid": self.uid,
             "gid": self.gid,
             "cpus": self.cpus,

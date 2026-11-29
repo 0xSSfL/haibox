@@ -410,6 +410,7 @@ is attributable in the audit log.
 - WireGuard and OpenVPN adapters;
 - runner attachment to the gateway;
 - kill switch on tunnel loss, DNS leak prevention, IPv6 handling;
+- host-only custom tools for all profiles (done, unit-tested and real-Docker verified, ADR-0019);
 - provider registry (generic WireGuard/OpenVPN first; commercial providers
   only after their terms are reviewed);
 - tests for disconnect, reconnect, and route fallback.

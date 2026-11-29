@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -1645,3 +1646,140 @@ def test_list_containers_fills_the_health_field() -> None:
     assert [item.health for item in containers] == ["healthy", ""]
     assert "ps" in runner.calls[0]
     assert "--all" in runner.calls[0]
+
+
+def test_created_container_verifies_custom_tools_mount(
+    spec: ContainerSpec, tmp_path: Path
+) -> None:
+    from haibox.custom_tools import CUSTOM_TOOLS_CONTAINER_PATH
+
+    tools = tmp_path / "custom-tools"
+    (tools / "bin").mkdir(parents=True)
+    spec = dataclasses.replace(spec, custom_tools=tools)
+    payload = _payload(spec)
+    payload["Mounts"].append(
+        {
+            "Type": "bind",
+            "Source": str(tools),
+            "Destination": CUSTOM_TOOLS_CONTAINER_PATH,
+            "RW": False,
+        }
+    )
+    network_created = False
+    created = False
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        nonlocal network_created, created
+        del kwargs
+        if "network" in args and "inspect" in args:
+            return (
+                process_ok(_network_payload())
+                if network_created
+                else process_fail("not found")
+            )
+        if "network" in args and "create" in args:
+            network_created = True
+            return process_ok()
+        if "inspect" in args:
+            # The first inspect is the pre-create existence check.
+            if not created:
+                created = True
+                return process_fail("not found")
+            return process_ok(json.dumps(payload))
+        if "create" in args:
+            return process_ok("container-id\n")
+        return process_fail("unexpected")
+
+    cli, _ = _cli(handler)
+    cli.create_container(spec)
+
+
+def test_created_container_refuses_writable_custom_tools_mount(
+    spec: ContainerSpec, tmp_path: Path
+) -> None:
+    from haibox.custom_tools import CUSTOM_TOOLS_CONTAINER_PATH
+
+    tools = tmp_path / "custom-tools"
+    (tools / "bin").mkdir(parents=True)
+    spec = dataclasses.replace(spec, custom_tools=tools)
+    payload = _payload(spec)
+    payload["Mounts"].append(
+        {
+            "Type": "bind",
+            "Source": str(tools),
+            "Destination": CUSTOM_TOOLS_CONTAINER_PATH,
+            "RW": True,
+        }
+    )
+    network_created = False
+    created = False
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        nonlocal network_created, created
+        del kwargs
+        if "network" in args and "inspect" in args:
+            return (
+                process_ok(_network_payload())
+                if network_created
+                else process_fail("not found")
+            )
+        if "network" in args and "create" in args:
+            network_created = True
+            return process_ok()
+        if "inspect" in args:
+            # The first inspect is the pre-create existence check.
+            if not created:
+                created = True
+                return process_fail("not found")
+            return process_ok(json.dumps(payload))
+        if "create" in args:
+            return process_ok("container-id\n")
+        return process_fail("unexpected")
+
+    cli, _ = _cli(handler)
+    with pytest.raises(ContainerError, match="not read-only"):
+        cli.create_container(spec)
+
+
+def test_created_container_refuses_unspecified_custom_tools_mount(
+    spec: ContainerSpec, tmp_path: Path
+) -> None:
+    from haibox.custom_tools import CUSTOM_TOOLS_CONTAINER_PATH
+
+    payload = _payload(spec)
+    payload["Mounts"].append(
+        {
+            "Type": "bind",
+            "Source": str(tmp_path / "custom-tools"),
+            "Destination": CUSTOM_TOOLS_CONTAINER_PATH,
+            "RW": False,
+        }
+    )
+    network_created = False
+    created = False
+
+    def handler(args: list[str], kwargs: dict[str, Any]):
+        nonlocal network_created, created
+        del kwargs
+        if "network" in args and "inspect" in args:
+            return (
+                process_ok(_network_payload())
+                if network_created
+                else process_fail("not found")
+            )
+        if "network" in args and "create" in args:
+            network_created = True
+            return process_ok()
+        if "inspect" in args:
+            # The first inspect is the pre-create existence check.
+            if not created:
+                created = True
+                return process_fail("not found")
+            return process_ok(json.dumps(payload))
+        if "create" in args:
+            return process_ok("container-id\n")
+        return process_fail("unexpected")
+
+    cli, _ = _cli(handler)
+    with pytest.raises(ContainerError, match="without a specification"):
+        cli.create_container(spec)

@@ -13,6 +13,7 @@ import subprocess
 from collections.abc import Callable
 from typing import Any
 
+from haibox.custom_tools import CUSTOM_TOOLS_CONTAINER_PATH
 from haibox.errors import ContainerError, RuntimeFailure, ScopeError
 from haibox.models import DockerSettings, NetworkProfile, Scope
 from haibox.policy.nftables import NftablesPolicy
@@ -815,6 +816,16 @@ class DockerCli:
                     "scope file source changed",
                 )
                 expect(bool(mount.get("RW")) is False, "scope file is not read-only")
+            elif destination == CUSTOM_TOOLS_CONTAINER_PATH:
+                expect(
+                    spec.custom_tools is not None,
+                    "custom tools were mounted without a specification",
+                )
+                expect(
+                    str(mount.get("Source", "")) == str(spec.custom_tools),
+                    "custom tools source changed",
+                )
+                expect(bool(mount.get("RW")) is False, "custom tools are not read-only")
             elif destination in ("/tmp", "/run"):
                 expect(str(mount.get("Type", "")) == "tmpfs", f"{destination} is not tmpfs")
             elif destination in docker_managed_binds:
@@ -841,6 +852,16 @@ class DockerCli:
                 problems.append(f"unexpected mount destination: {destination}")
         expect("/workspace" in destinations, "workspace mount is missing")
         expect("/etc/haibox/scope.json" in destinations, "scope mount is missing")
+        if spec.custom_tools is not None:
+            expect(
+                CUSTOM_TOOLS_CONTAINER_PATH in destinations,
+                "custom tools mount is missing",
+            )
+        else:
+            expect(
+                CUSTOM_TOOLS_CONTAINER_PATH not in destinations,
+                "custom tools were mounted without a specification",
+            )
 
         if problems:
             raise ContainerError(

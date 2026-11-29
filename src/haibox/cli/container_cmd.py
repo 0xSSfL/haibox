@@ -13,6 +13,7 @@ from rich.table import Table
 
 from haibox.cli import ui
 from haibox.cli.context import AppContext, get_context
+from haibox.custom_tools import ensure_custom_tools_readable
 from haibox.engagement import EngagementManager
 from haibox.errors import ContainerError
 from haibox.models import Engagement
@@ -148,6 +149,7 @@ def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerR
     if info is None:
         _ensure_egress_proxy(obj, engagement, runtime)
         ensure_workspace_ownership(spec.workspace, spec.uid, spec.gid)
+        ensure_custom_tools_readable(spec.custom_tools, spec.uid, spec.gid)
         # Creation applies the scoped policy itself, so it gets the same
         # validated hash: the adapter loads the scope from disk and must not
         # apply one the engagement never attested. Start the ID it returns.
@@ -193,6 +195,7 @@ def container_create(
     if runtime.inspect_container_optional(spec.name) is not None:
         raise ContainerError(f"container already exists: {spec.name}")
     ensure_workspace_ownership(spec.workspace, spec.uid, spec.gid)
+    ensure_custom_tools_readable(spec.custom_tools, spec.uid, spec.gid)
     _ensure_egress_proxy(obj, engagement, runtime)
     container_id = runtime.create_container(spec, scope_hash=compute_scope_hash(scope))
     obj.audit(
