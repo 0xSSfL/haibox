@@ -14,7 +14,7 @@ implementation is copied into this repository.
 | CLI | Yes | Yes | Unit-tested; runtime validation in progress |
 | Profiles | Yes | Yes, six built-ins | Web/Core/Network active; AD/OSINT/Full experimental |
 | Persistent workspace | Yes | Yes, per engagement | Host path mode 0700 |
-| VPN support | Yes (multiple providers) | Host-only profiles + separate gateway lifecycle | No runner routing or kill switch yet; gateway image not built |
+| VPN support | Yes (multiple providers) | Host-only profiles + separate gateway lifecycle | No runner routing or kill switch yet; gateway image built and verified, scan gate red |
 | GUI / desktop | Yes | Not implemented | Deferred |
 | AI assistance | Public integrations exist | Not implemented | Deferred; broker design only |
 | Image build system | Yes | Yes, manifest-driven with local dependencies | Web/Core/Network built and verified |

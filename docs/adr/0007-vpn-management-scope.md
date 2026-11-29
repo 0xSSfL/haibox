@@ -48,7 +48,7 @@ preferred design.
   implemented and unit-tested.
 - The separate gateway specification and Docker adapter are implemented and
   unit-tested. The gateway receives exactly `NET_ADMIN` and `/dev/net/tun`.
-- The gateway image `haibox/vpn-gateway:0.1.0` is not built. `haibox vpn up`
+- The gateway image `haibox/vpn-gateway:0.1.0` is built and verified but scan-red. `haibox vpn up`
   fails cleanly and reports that the image is missing.
 - Gateways are currently keyed by VPN profile, not by engagement. Attaching a
   runner to a gateway remains future work.

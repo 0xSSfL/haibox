@@ -162,6 +162,26 @@ hide:
     <div class="toolkit-code">haibox image build web-security</div>
   </article>
 
+  <!-- VPN gateway -->
+  <article class="toolkit-card" data-image="vpn-gateway">
+    <div class="toolkit-card-header">
+      <div class="toolkit-icon-title">
+        <div class="toolkit-icon"><svg class="hb-icon" width="1em" height="1em" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="assets/icons.svg#toolkit-network"></use></svg></div>
+        <h3>vpn-gateway</h3>
+      </div>
+      <span class="toolkit-badge badge-exp">Experimental</span>
+    </div>
+    <div class="toolkit-desc">Trusted tunnel gateway for OpenVPN and WireGuard profiles. Its scan gate is red and it does not route runner traffic.</div>
+    <div class="toolkit-tools-label">Included Tools</div>
+    <div class="toolkit-tags">
+      <span class="toolkit-tag">openvpn</span>
+      <span class="toolkit-tag">wireguard-tools</span>
+      <span class="toolkit-tag">iproute2</span>
+      <span class="toolkit-tag">wget</span>
+    </div>
+    <div class="toolkit-code">haibox image build vpn-gateway</div>
+  </article>
+
   <!-- GUI -->
   <article class="toolkit-card" data-image="gui">
     <div class="toolkit-card-header">

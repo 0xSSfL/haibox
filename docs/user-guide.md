@@ -436,8 +436,10 @@ Split mode verifies that the declared lab routes use the tunnel interface;
 full mode verifies that the default route uses it. Neither mode proves that a
 runner uses the tunnel.
 
-The VPN gateway image is not built. `vpn up` fails cleanly if the image or the
-tunnel is missing. Runner routing and the kill switch are **not** implemented:
+The trusted VPN gateway image is experimental: it builds and verifies, but its
+scan gate is red (114 HIGH, 0 CRITICAL), so it is not production-ready. `vpn up`
+fails cleanly if the image or the tunnel is missing. Runner routing and the kill
+switch are **not** implemented:
 even a verified gateway does not carry runner traffic. An engagement created
 with `--require-vpn NAME` refuses to start until that gateway is verified.
 

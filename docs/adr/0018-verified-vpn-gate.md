@@ -82,8 +82,9 @@ Ship the part that can be proven and refuse the part that cannot.
   half-up gateway. The failure is loud and names the failed checks.
 - `vpn up` no longer reports success for a container whose tunnel failed.
 - No new privilege reaches a runner: the gate only reads state.
-- The gateway image is still not built, so in practice `vpn up` fails at the
-  image check. That is an honest refusal, not a regression.
+- The gateway image now exists and verifies, but its 2026-11-29 scan gate is red
+  (114 HIGH, 0 CRITICAL, no suppressions). It remains experimental and there is no
+  production claim; runner routing and the kill switch are still absent.
 - Operators get a machine-readable verdict they can wire into their own
   checks instead of parsing a table.
 
@@ -101,9 +102,10 @@ Ship the part that can be proven and refuse the part that cannot.
   or a `wg0` interface that is up with a stale peer, can pass. The exit-IP
   request is the only end-to-end signal and it depends on that URL being
   reachable through the tunnel.
-- **The gateway image does not exist**, so none of this has run against a real
-  WireGuard or OpenVPN endpoint. Every test uses `FakeRuntime` with scripted
-  probe output.
+- **No real WireGuard or OpenVPN endpoint** has been used, so the tunnel probes
+  have not run against a live provider. The image build and verify did run against
+  real Docker; packet-level tunnel, DNS, IPv6, disconnect, and reconnect tests did
+  not.
 - **IPv6 check is local.** It proves the gateway has no IPv6 default route off
   the tunnel; it does not prove the runner has none.
 - **DNS is not checked.** DNS leak prevention is an M5 exit criterion and
