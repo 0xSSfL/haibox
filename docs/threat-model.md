@@ -451,7 +451,12 @@ its own CPU cost to the limits above.
 **Scenario:** target content instructs an AI agent to run an out-of-scope
 command, read a secret, or exfiltrate data.
 
-**Current mitigations:** no AI lane exists.
+**Current mitigations:** no live AI lane exists. The broker enforcement core
+is implemented and unit-verified (ADR-0020): the ceiling can never be
+`exploit`, mutating operations are refused at policy construction, and a
+request above the ceiling or outside the allowlist is refused before anything
+is forwarded. The socket, the model adapter, and the AI runner image are not
+built, so no model can reach a runner today.
 
 **Required design:** the AI never receives the Docker socket; it calls a broker
 with an allowlisted operation set; the broker enforces scope and resource

@@ -385,11 +385,29 @@ surgery.
 
 **Goal:** add an AI lane without giving it the Docker socket.
 
-- broker service implementing `ContainerRuntime` over a narrow RPC;
-- separate AI runner image, workspace, network, and identity;
-- action classes exist and are recorded (ADR-0013); the broker must enforce a
-  ceiling with them and may never run `exploit` without human approval;
-- allowlisted operations, per-engagement quotas, and full audit;
+- [ ] broker service implementing `ContainerRuntime` over a narrow RPC.
+      **Enforcement core delivered (2026-11-29, ADR-0020):** `haibox.broker`
+      decides every request with a pure predicate — a per-engagement action
+      ceiling that cannot be set to `exploit`, a deny-by-default operation
+      allowlist that refuses mutating operations, and a constant-time bearer
+      check against a stored SHA-256 digest (`0600`, no symlinks). 25 unit
+      tests cover the ordering, the ceiling, the allowlist, the credential
+      modes, and the fail-closed paths; `haibox broker init|show|verify|decide`
+      is the control surface and `decide` exits 1 on refusal. **Not
+      implemented:** the socket transport, an accept loop, the model adapter,
+      and the AI runner image. Nothing in this change starts a socket or talks
+      to a model.
+- [ ] separate AI runner image, workspace, network, and identity;
+- [x] action classes exist and are recorded (ADR-0013); the broker must enforce a
+      ceiling with them and may never run `exploit` without human approval.
+      *Delivered (2026-11-29, ADR-0020):* the ceiling is enforced by
+      `BrokerPolicy` and `exploit` is refused with `exploit_requires_human`
+      even when a caller tries to widen the ceiling; the classes remain
+      recorded in the command log.
+- [ ] allowlisted operations, per-engagement quotas, and full audit.
+      *Partial (2026-11-29):* the allowlist and the audit entries for
+      `broker.initialized` / `broker.token_verified` / `broker.token_rejected`
+      exist; per-engagement quotas do not.
 - scope enforcement independent of the model;
 - prompt-injection-resistant tool-output handling;
 - manual lane remains fully functional with the broker disabled.
@@ -397,6 +415,15 @@ surgery.
 **Exit criteria:** the AI cannot create a privileged container, publish a port,
 mount a host path, read a secret, or reach another engagement; every AI action
 is attributable in the audit log.
+
+**Status (2026-11-29):** the enforcement core is delivered and unit-verified
+(ADR-0020). The exit criterion is now executable at the decision layer: a
+request above the ceiling, an `exploit` request, a request for a mutating
+operation, and a request for another engagement are all refused before
+anything is forwarded, and every decision is auditable. The remaining work —
+the socket, the model adapter, the AI runner image, and the independent scope
+enforcement inside the brokered run — is what turns that decision layer into
+a live lane; it is **not** implemented and is not claimed.
 
 ## M5 — VPN gateway
 

@@ -470,7 +470,12 @@ While the runtime exists, these invariants hold:
   check; strict enforcement (a filesystem project quota on a dedicated volume)
   is an open release blocker. `haibox container stats` still reports workspace
   usage for visibility.
-- **No AI broker.** It remains deferred until a restricted broker exists.
+- **No live AI broker.** The broker enforcement core and CLI exist and are
+  unit-verified (ADR-0020): a per-engagement ceiling that can never be
+  `exploit`, a deny-by-default allowlist that refuses mutating operations, and
+  a constant-time bearer check against a stored digest. The socket transport,
+  the model adapter, and the AI runner image are not built, so no AI lane can
+  actually run; the manual lane is unchanged.
 - **VPN routing is not implemented.** Host-only profile storage and a separate
   gateway lifecycle exist, and the trusted gateway image was built and verified
   against real Docker, but its scan gate is red; runner traffic is still not
@@ -489,6 +494,14 @@ A separate process implementing `ContainerRuntime` over a narrow RPC. It will
 run as a different identity, expose only allowlisted operations, use a separate
 runner container and workspace, and never expose the Docker socket. The manual
 lane remains independent.
+
+The decision layer of that broker is built (ADR-0020, `haibox.broker`): a
+pure, socket-free predicate that refuses anything above the engagement ceiling,
+refuses `exploit` outright, refuses mutating operations, and authenticates a
+bearer token against a stored SHA-256 digest in constant time. What is **not**
+built is the transport (socket and accept loop), the model adapter, and the AI
+runner image; `haibox broker` is the host-side control surface for the
+decision layer alone.
 
 ### VPN gateway
 

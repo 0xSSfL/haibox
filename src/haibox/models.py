@@ -66,6 +66,29 @@ class ActionClass(StrEnum):
     exploit = "exploit"
 
 
+#: The blast radius order, least to most destructive (ADR-0013).  Declared
+#: once so the manual lane, the broker ceiling, and any later consumer agree
+#: on one order instead of re-deriving it from the enum's members.
+ACTION_CLASS_ORDER: tuple[ActionClass, ...] = (
+    ActionClass.read_only,
+    ActionClass.enumerate,
+    ActionClass.vulnerability_check,
+    ActionClass.exploit,
+)
+
+
+def action_class_rank(action_class: ActionClass) -> int:
+    """Return the destructive-effect rank of an action class (0 is least)."""
+
+    return ACTION_CLASS_ORDER.index(action_class)
+
+
+def action_class_at_most(action_class: ActionClass, ceiling: ActionClass) -> bool:
+    """True when ``action_class`` is no more destructive than ``ceiling``."""
+
+    return action_class_rank(action_class) <= action_class_rank(ceiling)
+
+
 class Scope(StrictModel):
     """Authorized targets for one engagement.
 
