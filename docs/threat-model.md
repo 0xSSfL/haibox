@@ -53,6 +53,7 @@
 | Host and Docker daemon | Root-equivalent control of every runner |
 | Operator workstation | Holds SSH keys and, with the optional VM, the VM disk |
 | Image build inputs | A compromised tool can attack targets or the VM |
+| Custom-tools directory | Host-provided executables are available to every runner |
 
 ## 3. Actors
 
@@ -63,6 +64,7 @@
 | Target | May be malicious and may exploit the runner | Untrusted |
 | AI model / agent (future) | Proposes and may execute tool commands | Untrusted |
 | Image/tool supply chain | Provides binaries executed in the runner | Untrusted until pinned |
+| Custom-tools files | Operator-provided scripts and data mounted into runners | Untrusted inside the runner; never executed on the host |
 | Trusted VPN gateway | Optional dedicated container that owns a tunnel | Trusted with `NET_ADMIN` and `/dev/net/tun`; never a runner |
 | Other engagement | Another client's container and data | Must be isolated |
 | Fedora host | General-purpose workstation | Inside the boundary in direct mode |
@@ -90,6 +92,7 @@ Optional high-assurance mode
    that never exposes the Docker socket.
 5. **Runner/host data**: no mount of secrets, evidence, reports, or audit.
 6. **Runner/target**: scope policy plus the operations network.
+7. **Runner/custom tools**: one fixed read-only directory from the host, with digests and permissions checked before create. HAIBOX never installs or executes these files on the host (ADR-0019).
 
 ## 5. Threats and mitigations
 
@@ -109,6 +112,23 @@ the runner, then attempts to reach the Docker socket or host filesystem.
 **Residual risk:** a kernel or runc escape is outside the container boundary.
 In direct mode the host limits nothing further; the optional VM or a dedicated
 server limits blast radius. That host must not hold unrelated credentials.
+
+### T1b. Malicious or damaged custom tool
+
+**Scenario:** an operator adds a script that behaves maliciously, or a tool file
+changes after registration, and every runner mounts it.
+
+**Current mitigations:** host-only management CLI; strict manifest with tool
+name/path/digest; regular files only, no symlinks; 64 MiB per-file cap; fixed
+read-only mount at `/opt/haibox/custom-tools`; runner UID/GID readability check
+before Docker create; structural verification with fail-closed availability;
+audit entries for add/remove/init; no setup-script execution on the host.
+
+**Residual risk:** a trusted host user can replace a tool and update its digest.
+The tool runs with the runner's existing privileges and network reach. HAIBOX
+does not sandbox custom tools beyond the normal runner boundary, does not
+execute them during CLI provisioning, and does not claim they are reviewed or
+malware-free.
 
 ### T2. Cross-engagement access
 

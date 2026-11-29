@@ -17,6 +17,7 @@ from rich.table import Table
 from haibox.cli import ui
 from haibox.cli.container_cmd import container_app
 from haibox.cli.context import AppContext, get_context
+from haibox.cli.custom_tools_cmd import custom_tools_app
 from haibox.cli.engagement_cmd import engagement_app
 from haibox.cli.execution_cmd import register as register_execution
 from haibox.cli.gui_cmd import gui_app, gui_diagnostics
@@ -46,6 +47,7 @@ config_app = typer.Typer(help="Inspect and initialise HAIBOX configuration.")
 app.add_typer(config_app, name="config")
 app.add_typer(engagement_app, name="engagement")
 app.add_typer(container_app, name="container")
+app.add_typer(custom_tools_app, name="custom-tools")
 app.add_typer(image_app, name="image")
 app.add_typer(scope_app, name="scope")
 app.add_typer(evidence_app, name="evidence")

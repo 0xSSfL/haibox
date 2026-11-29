@@ -186,3 +186,53 @@ def test_invalid_healthcheck_fields_are_rejected(field: str, value: object) -> N
     values[field] = value
     with pytest.raises(PydanticValidationError):
         Healthcheck(**values)  # type: ignore[arg-type]
+
+
+def test_custom_tools_are_absent_when_not_initialized(
+    engagement: Engagement, paths: Paths
+) -> None:
+    spec = ContainerSpec.from_engagement(engagement, paths)
+    assert spec.custom_tools is None
+    assert "HAIBOX_CUSTOM_TOOLS" not in spec.environment
+    assert len(_mounts(spec.to_create_args())) == 2
+
+
+def test_custom_tools_mount_is_read_only_and_on_path(
+    engagement: Engagement, paths: Paths, tmp_path: Path
+) -> None:
+    from haibox.custom_tools import CUSTOM_TOOLS_BIN_CONTAINER_PATH, add_tool, initialize
+
+    initialize(paths)
+    source = tmp_path / "tool"
+    source.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    add_tool(paths, "tool", source)
+
+    spec = ContainerSpec.from_engagement(engagement, paths)
+    args = spec.to_create_args()
+    mounts = _mounts(args)
+
+    assert spec.custom_tools == paths.custom_tools_dir
+    assert len(mounts) == 3
+    assert (
+        f"source={paths.custom_tools_dir},target=/opt/haibox/custom-tools,readonly" in mounts[2]
+    )
+    assert spec.environment["HAIBOX_CUSTOM_TOOLS"] == "/opt/haibox/custom-tools"
+    assert spec.environment["PATH"] == (
+        f"{CUSTOM_TOOLS_BIN_CONTAINER_PATH}:"
+        "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+    )
+    assert spec.describe()["custom_tools"] == str(paths.custom_tools_dir)
+
+
+def test_custom_tools_path_must_be_a_real_directory(spec: ContainerSpec, tmp_path: Path) -> None:
+    missing = tmp_path / "missing-tools"
+    with pytest.raises(ValidationError):
+        dataclasses.replace(spec, custom_tools=missing)
+    linked = tmp_path / "linked-tools"
+    linked.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValidationError):
+        dataclasses.replace(spec, custom_tools=linked)
+    comma = tmp_path / "with,comma"
+    comma.mkdir()
+    with pytest.raises(ValidationError):
+        dataclasses.replace(spec, custom_tools=comma)

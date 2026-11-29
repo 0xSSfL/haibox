@@ -73,6 +73,7 @@ Command groups:
 | `secret` | Set, list, remove host-only secrets |
 | `audit` | Verify and tail the hash chain |
 | `vpn` | Store host-only profiles; start/stop a separate gateway |
+| `custom-tools` | Manage a host-only tool directory mounted read-only into all runners |
 | `doctor` | Check directories, profiles, endpoint policy, daemon |
 
 ### 3.2 Configuration and profiles (`config.py`, `profiles.py`, `models.py`)
@@ -89,6 +90,21 @@ mode, resource limits, a capability allowlist, environment, and tool names.
 The security-relevant part of a profile is **frozen into the engagement** at
 creation (`RuntimeSettings`). Editing a profile later cannot widen an existing
 engagement.
+
+### 3.2.1 Custom tools (`custom_tools.py`)
+
+A single host-only directory under `<config_dir>/custom-tools/` is available to
+every profile. `haibox custom-tools` registers regular files under `bin/`,
+records their SHA-256 digests in a strict YAML manifest, and structurally
+verifies the directory. HAIBOX never executes these files on the host and never
+runs a user-provided installer.
+
+For a valid directory, `ContainerSpec` adds one fixed read-only bind mount at
+`/opt/haibox/custom-tools`, sets `HAIBOX_CUSTOM_TOOLS`, and prepends its `bin/`
+directory to `PATH`. No profile or CLI flag can change the target, make the
+mount writable, or add another custom mount. `container create`/`up` check that
+the configured runner UID/GID can traverse and read the mounted files and fail
+closed otherwise. See ADR-0019.
 
 ### 3.3 Engagement lifecycle (`engagement.py`, `paths.py`)
 
