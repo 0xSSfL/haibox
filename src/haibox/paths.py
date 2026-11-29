@@ -189,6 +189,14 @@ class Paths:
     def commands_file(self, engagement_id: str) -> Path:
         return self.engagement_dir(engagement_id) / "commands.jsonl"
 
+    def broker_dir(self, engagement_id: str) -> Path:
+        """Host-only directory holding one engagement's broker credential."""
+
+        return self.engagement_dir(engagement_id) / "broker"
+
+    def broker_token_file(self, engagement_id: str) -> Path:
+        return self.broker_dir(engagement_id) / "token.sha256"
+
     def findings_file(self, engagement_id: str) -> Path:
         return self.engagement_dir(engagement_id) / "findings.json"
 

@@ -464,7 +464,25 @@ image. Container create/start fail closed if the directory is broken or the
 runner UID/GID cannot read it. Root `--json` goes before the subcommand, for
 example `haibox --json custom-tools list`.
 
-### 7.13 `gui`
+### 7.13 `broker`
+
+| Command | Purpose |
+|---|---|
+| `init ENGAGEMENT [--force]` | Mint the bearer token (digest written mode 0600) and print the token once. |
+| `show ENGAGEMENT [--json]` | Print the ceiling, approved operations, and whether a token is configured. |
+| `verify ENGAGEMENT --token-stdin` | Check a presented token and the policy; refuse on a mismatch. |
+| `decide ENGAGEMENT OPERATION [--action-class CLASS] --token-stdin` | Evaluate one request; exit 1 when refused. |
+
+The broker is the restricted AI lane (ADR-0020). It stores only a SHA-256 of
+the token, compares in constant time, and enforces a per-engagement action
+ceiling that can never be `exploit`. `exploit` and mutating operations
+(`container.rm`, `secret.read`, and the like) are refused before anything
+runs. This change ships the decision core and this CLI; the socket, model
+adapter, and AI runner image are not implemented yet, and the manual lane is
+unchanged. Pass `--token-stdin` rather than `--token` to keep the secret out
+of shell history and process listings.
+
+### 7.14 `gui`
 
 | Command | Purpose |
 |---|---|
