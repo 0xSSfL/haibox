@@ -10,6 +10,12 @@ distribution. Every tool must have a pinned version and a non-interactive
 verification command, and every image inherits the same deny-by-default
 container shape from the engagement profile.
 
+There are eight image definitions: the six catalog pentest variants, the
+experimental `gui` image, and the experimental **trusted `vpn-gateway` image**.
+The gateway is a separate infrastructure image, not a seventh pentest variant
+and not part of the GUI program. Its definition exists, but it has not been
+built, verified, or scanned; none of the runner claims below apply to it.
+
 ## Dependency graph
 
 ```text
@@ -48,6 +54,15 @@ Docker context.
 | `osint` | Experimental | `haibox/web-security:0.1.0` | Public-source, DNS, and metadata collection | dnsrecon, exiftool, whois, subfinder, httpx, nuclei |
 | `full` | Experimental | `haibox/web-security:0.1.0` | Combined toolkit | Union of the Web, Network, AD, and OSINT sets |
 | `gui` | Experimental | Fedora 46 (pre-release) | Optional Xpra seamless server for a GUI session | xpra, python3-gobject, xterm, Xvfb, socat |
+| `vpn-gateway` | Experimental, scan red | Debian 13 (trixie slim) | Dedicated trusted tunnel gateway; **not** a runner image | OpenVPN, WireGuard tools, iproute2, wget, ca-certificates |
+
+The `vpn-gateway` image is deliberately separate from the six catalog variants
+and from `gui`. It is an infrastructure container that owns a tunnel, not a
+pentest toolkit and not an engagement runner. It is defined as experimental
+with the reference `haibox/vpn-gateway:0.1.0`; the definition exists only, with
+no build, verification, or scan evidence. Do not treat it as available in a
+release or as a production gateway. The limits are recorded in
+[ADR-0018](adr/0018-verified-vpn-gate.md).
 
 “Active” means the image definition and build path are part of the validated
 milestone. It does not mean the image has no vulnerabilities; the scan gate is
@@ -64,13 +79,16 @@ recorded separately in [`image-validation.md`](image-validation.md).
 | `osint` | Passed 2026-11-17 | Passed: dnsrecon, exiftool, whois, subfinder, httpx, nuclei as uid/gid 65534 | 145 (145 H, 0 C) | `sha256:1204be1d3198c721e5c69b699edb0e7cd28f29140a3716286acb80e852b33356` |
 | `full` | Passed 2026-11-17 | Passed: 31 tools as uid/gid 65534 | 217 (217 H, 0 C) | `sha256:50da3d8a25d99ffc2c007573cd7800549ea6532d147ddbe4bc38c527973677ac` |
 | `gui` | Passed 2026-11-12 | Passed: xpra, python3-gobject, xterm, Xvfb, and socat as uid/gid 65534 | 0 (0 H, 0 C) — Grype fallback, Trivy cannot scan Fedora | `sha256:c504dfb334f5661084abf770f3ded63aace6ec5c4ca26dbad18c3646cc271c39` |
+| `vpn-gateway` | Passed 2026-11-29 | Passed: openvpn, wg, ip, wget as uid/gid 65534 | 114 (114 H, 0 C) | `sha256:4bf21b5c549b9a538b689052426af7b8f07a0d00552bc1ef5f7ec79902c7e0e3` |
 
-All seven images build, verify, and have a recorded scan baseline. Web
-Security, OSINT, and Full include scoped `trivyignore.yaml` files for the 25
-upstream test fixtures in `nuclei-templates`. The `gui` image is a Fedora
-image, so Trivy reports `Unsupported os` and the Grype fallback covers the OS;
-it is still experimental while its base is a pre-release snapshot. Detailed
-finding matrices and
+The six catalog images, `gui`, and `vpn-gateway` build and verify, and all have a
+recorded scan baseline. `vpn-gateway` is experimental and its scan gate is red. Web Security, OSINT, and Full include scoped
+`trivyignore.yaml` files for the 25 upstream test fixtures in
+`nuclei-templates`. The `gui` image is a Fedora image, so Trivy reports
+`Unsupported os` and the Grype fallback covers the OS; it remains the only
+image with a green scan and is still experimental while its base is a
+pre-release snapshot. The six catalog variants and `vpn-gateway` remain scan-unclean and no catalog
+image is scan-clean. Detailed finding matrices and
 reachability analyses are maintained in
 [`docs/vulnerability-risk-register.md`](vulnerability-risk-register.md) and
 [`docs/image-validation.md`](image-validation.md).
@@ -104,6 +122,20 @@ native Rust tree — the last language-package finding above LOW. OSINT and Full
 their rows are current as well and carry no language-package finding at
 HIGH/CRITICAL.
 
+### `vpn-gateway` gate decision
+
+The trusted `vpn-gateway` image definition is experimental and incomplete:
+**built and verified but scan-red**. Its digest and tool inventory are recorded
+above; the scan baseline is 114 HIGH and 0 CRITICAL findings with exit 1, so the
+gate decision is “not production-ready”. There is no production claim for this
+image; runner routing, DNS handling, and the kill switch remain unimplemented. Its purpose is to hold a tunnel in
+a dedicated container with `NET_ADMIN` and `/dev/net/tun`; no runner receives
+those privileges, and the VPN configuration is a read-only host-only bind
+mount into the gateway, never into a runner. Runner routing, DNS handling, and
+the kill switch are not implemented. See
+[`image-validation.md`](image-validation.md) and
+[ADR-0018](adr/0018-verified-vpn-gate.md).
+
 ## Build and verification
 
 ```bash
@@ -124,6 +156,12 @@ uv run haibox image build osint
 # Full can reuse already-built local bases; rebuild them explicitly when a
 # dependency manifest or base digest changes.
 uv run haibox image build full --reuse-dependencies
+
+# vpn-gateway (trusted infrastructure image):
+# uv run haibox image build vpn-gateway
+# uv run haibox image verify vpn-gateway
+# uv run haibox image scan vpn-gateway
+# Recorded 2026-11-29: build passed, verify passed, scan failed (114 HIGH / 0 CRITICAL).
 ```
 
 `--reuse-dependencies` only skips a dependency whose exact `haibox/<name>:<version>`
@@ -176,6 +214,13 @@ All variants use the same engagement profile rules:
 `nmap`, `masscan`, `tcpdump`, and `netdiscover` can work. Those capabilities
 remain scoped to the isolated engagement bridge; they do not grant host network
 access. `ad-security` and `osint` request no capabilities.
+
+The trusted `vpn-gateway` image is an exception to the runner rules above, and
+only in its own container: the gateway may receive `NET_ADMIN` and `/dev/net/tun`
+to own a tunnel, with the VPN profile mounted read-only from the host. No
+engagement runner receives `NET_ADMIN`, a TUN device, or the VPN profile. The
+gateway is not a pentest variant and does not change the runner's deny-by-default
+shape; runner routing and kill-switch enforcement are not implemented.
 
 ## Licensing notes
 

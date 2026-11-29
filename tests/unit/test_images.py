@@ -54,6 +54,7 @@ def test_catalog_lists_images() -> None:
         "gui",
         "network-security",
         "osint",
+        "vpn-gateway",
         "web-security",
     }
     assert manifests["network-security"].depends_on == ["core"]

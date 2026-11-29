@@ -36,7 +36,10 @@
   default route, exit IP, and IPv6 route are observed through the runtime
   seam. This gates runner start only; it does not route runner traffic.
 - Transparent VPN routing and kill-switch enforcement, which are not
-  implemented yet; profile storage is being added under ADR-0007.
+  implemented yet; profile storage is being added under ADR-0007. The trusted
+  `vpn-gateway` image definition exists (experimental, `haibox/vpn-gateway:0.1.0`)
+  but its scan gate is red (114 HIGH, 0 CRITICAL), so no production gateway
+  assurance is claimed.
 
 ## 2. Assets
 
@@ -60,6 +63,7 @@
 | Target | May be malicious and may exploit the runner | Untrusted |
 | AI model / agent (future) | Proposes and may execute tool commands | Untrusted |
 | Image/tool supply chain | Provides binaries executed in the runner | Untrusted until pinned |
+| Trusted VPN gateway | Optional dedicated container that owns a tunnel | Trusted with `NET_ADMIN` and `/dev/net/tun`; never a runner |
 | Other engagement | Another client's container and data | Must be isolated |
 | Fedora host | General-purpose workstation | Inside the boundary in direct mode |
 | Hypervisor | Runs the optional VM | Trusted for the MVP |

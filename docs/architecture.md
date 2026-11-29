@@ -215,7 +215,13 @@ The catalog ships six definitions: `core` (shared base), `network-security`,
 `web-security`, `ad-security`, `osint`, and `full`. The Web Security image is
 the reference artifact for the scan gate. Core and Network Security are active;
 AD Security, OSINT, and Full are built but remain experimental until their
-scans are recorded. See [`image-catalog.md`](image-catalog.md).
+scans are recorded. In addition there are two experimental images outside the
+pentest catalog: `gui` (the Xpra session server) and the trusted `vpn-gateway`
+image (`haibox/vpn-gateway:0.1.0`). The gateway is a minimal Debian trixie slim
+image with OpenVPN, WireGuard tools, iproute2, wget, and ca-certificates. Its
+definition was built and verified against real Docker on 2026-11-29, but its
+scan gate is red (114 HIGH, 0 CRITICAL) and there is no production claim. See [`image-catalog.md`](image-catalog.md) and
+[`image-validation.md`](image-validation.md).
 
 ### 3.8 Host-only stores
 
@@ -450,10 +456,11 @@ While the runtime exists, these invariants hold:
   usage for visibility.
 - **No AI broker.** It remains deferred until a restricted broker exists.
 - **VPN routing is not implemented.** Host-only profile storage and a separate
-  gateway lifecycle exist, but the gateway image is not built and runner
-  traffic is not routed through it. A verified gateway state now gates runner
-  start for engagements that name a VPN, but that gate proves the tunnel only
-  in the gateway namespace: it does not route runner traffic through it.
+  gateway lifecycle exist, and the trusted gateway image was built and verified
+  against real Docker, but its scan gate is red; runner traffic is still not
+  routed through it. A verified gateway state now gates runner start for
+  engagements that name a VPN, but that gate proves the tunnel only in the
+  gateway namespace: it does not route runner traffic through it.
   Transparent routing, DNS handling, and the kill switch require negative
   tests before they can be claimed (ADR-0018).
 - **No public name.** "HAIBOX" is a temporary internal codename.
@@ -469,16 +476,21 @@ lane remains independent.
 
 ### VPN gateway
 
-A dedicated trusted container or network namespace that owns the tunnel.
-Profiles are stored host-only and mounted read-only into the gateway, never
-into the runner. The gateway may receive `NET_ADMIN` and `/dev/net/tun`; the
-runner never does. Engagement runners attach to an internal network whose only
-route is the gateway. If the tunnel drops, the gateway removes the route;
-runners have no fallback path. Kill-switch behaviour must be tested, not
-assumed. Today, `haibox/vpn_gate.py` only verifies the gateway's own tunnel
-state and refuses to start a VPN-bound runner when that state is missing or
-unverified; the attachment, kill switch, and DNS controls are not implemented.
-See ADR-0007 and ADR-0018.
+A dedicated trusted container or network namespace that owns the tunnel. The
+trusted `vpn-gateway` image (`haibox/vpn-gateway:0.1.0`) is the experimental
+image definition for this container: minimal Debian trixie slim with OpenVPN,
+WireGuard tools, iproute2, wget, and ca-certificates. It was built and verified
+against real Docker on 2026-11-29, but its scan gate is red; there is no
+production claim. Profiles are stored
+host-only and mounted read-only into the gateway, never into the runner. The
+gateway may receive `NET_ADMIN` and `/dev/net/tun`; the runner never does.
+Engagement runners attach to an internal network whose only route is the
+gateway. If the tunnel drops, the gateway removes the route; runners have no
+fallback path. Kill-switch behaviour must be tested, not assumed. Today,
+`haibox/vpn_gate.py` only verifies the gateway's own tunnel state and refuses to
+start a VPN-bound runner when that state is missing or unverified; the
+attachment, kill switch, and DNS controls are not implemented; Docker cannot
+make a container the IPAM gateway (ADR-0012). See ADR-0007 and ADR-0018.
 
 ### Default-deny network policy
 

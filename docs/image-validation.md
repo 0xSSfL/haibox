@@ -80,6 +80,28 @@ either changed. A pinned requirement therefore cannot be silently rewritten by
 the build, and the comparison is covered by the same unit tests as the rest
 of the checker.
 
+## Trusted VPN gateway image (experimental, scan red)
+
+An eighth image definition, `vpn-gateway`, has been added as a **trusted
+infrastructure image**. It is separate from the six catalog pentest variants
+and from the experimental `gui` image. Its reference is
+`haibox/vpn-gateway:0.1.0`: a minimal Debian trixie slim base with OpenVPN,
+WireGuard tools, iproute2, wget, and ca-certificates. It is intended to own a
+tunnel in a dedicated container with `NET_ADMIN` and `/dev/net/tun`; no runner
+receives those, and the VPN configuration is a read-only host-only bind mount
+into the gateway, never into an engagement runner.
+
+**Gate decision: built, verified, scan failed.** On 2026-11-29 the image built
+against real Docker with digest
+`sha256:4bf21b5c549b9a538b689052426af7b8f07a0d00552bc1ef5f7ec79902c7e0e3`.
+`image verify` passed as uid/gid 65534 for openvpn, wg, ip, and wget. Trivy
+reported 114 HIGH and 0 CRITICAL findings across 33 advisory IDs and 27
+packages, including openvpn, openssl, util-linux, wget, and Perl base, with no
+fix in the pinned snapshot; the scan gate stayed red with no suppressions. There
+is no production claim for this image, and runner routing, DNS handling, and the
+kill switch remain unimplemented. See [ADR-0018](adr/0018-verified-vpn-gate.md). The six catalog
+images remain scan-unclean; `gui` is still the only image with a green scan.
+
 ## Build and verify
 
 ```bash
