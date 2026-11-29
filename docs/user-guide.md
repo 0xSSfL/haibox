@@ -425,12 +425,16 @@ vault:
 
 | Command | Purpose |
 |---|---|
-| `add NAME --config PATH [--vpn-type] [--description] [--force]` | Validate and store a host-only profile. |
+| `add NAME --config PATH [--vpn-type] [--description] [--mode full\|split] [--route CIDR ...] [--force]` | Validate and store a host-only profile. Use `split` plus one or more private `--route` CIDRs for lab VPNs such as HTB/THM; `full` (default) requires a default route through the tunnel. |
 | `list` / `show NAME` | Metadata only; secret material is never printed. |
 | `remove NAME [--yes]` | Remove a profile. |
 | `up NAME` / `down NAME` | Start/stop the separate gateway container. |
 | `verify NAME [--host-public-ip IP] [--json]` | Verify that the gateway has a real tunnel, not only a running container. |
 | `status [NAME] [--json]` | Gateway state and the fail-closed tunnel verdict. |
+
+Split mode verifies that the declared lab routes use the tunnel interface;
+full mode verifies that the default route uses it. Neither mode proves that a
+runner uses the tunnel.
 
 The VPN gateway image is not built. `vpn up` fails cleanly if the image or the
 tunnel is missing. Runner routing and the kill switch are **not** implemented:

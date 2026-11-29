@@ -184,10 +184,14 @@ class VpnStore:
         *,
         description: str = "",
         force: bool = False,
+        mode: str = "full",
+        routes: list[str] | None = None,
     ) -> VpnProfile:
         validate_vpn_name(name)
         if vpn_type not in ("wireguard", "openvpn"):
             raise VpnError(f"unsupported VPN type: {vpn_type}")
+        if mode not in ("full", "split"):
+            raise VpnError(f"unsupported VPN mode: {mode!r} (use full or split)")
         self.paths.ensure()
         root = self.paths.vpn_profile_dir(name)
         if root.is_symlink():
@@ -208,6 +212,8 @@ class VpnStore:
             name=name,
             type=vpn_type,
             description=description,
+            mode=mode,  # type: ignore[arg-type]
+            routes=list(routes or []),
             created_at=created_at,
             updated_at=now,
         )
@@ -284,6 +290,8 @@ class VpnStore:
             profile_name=profile.name,
             vpn_type=profile.type,
             config_file=self.config_path(name),
+            mode=profile.mode,
+            routes=tuple(profile.routes),
         )
 
     def remove(self, name: str) -> None:

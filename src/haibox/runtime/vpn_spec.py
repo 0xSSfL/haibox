@@ -8,6 +8,7 @@ cannot request these privileges.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,8 @@ class VpnGatewaySpec:
     profile_name: str
     vpn_type: Literal["wireguard", "openvpn"]
     config_file: Path
+    mode: Literal["full", "split"] = "full"
+    routes: tuple[str, ...] = ()
     image: str = VPN_GATEWAY_IMAGE
     cpus: float = 1.0
     memory: str = "512m"
@@ -37,6 +40,17 @@ class VpnGatewaySpec:
             raise ValidationError(f"invalid VPN profile name: {self.profile_name!r}")
         if self.vpn_type not in ("wireguard", "openvpn"):
             raise ValidationError(f"unsupported VPN type: {self.vpn_type!r}")
+        if self.mode not in ("full", "split"):
+            raise ValidationError(f"unsupported VPN mode: {self.mode!r}")
+        if self.mode == "split" and not self.routes:
+            raise ValidationError("a split-tunnel VPN gateway requires at least one route")
+        for route in self.routes:
+            try:
+                parsed = ipaddress.ip_network(route, strict=True)
+            except ValueError as exc:
+                raise ValidationError(f"invalid VPN route CIDR: {route!r}") from exc
+            if not parsed.is_private:
+                raise ValidationError(f"VPN route must be a private CIDR: {route!r}")
         if not _IMAGE_RE.fullmatch(self.image) or self.image.startswith("-"):
             raise ValidationError(f"invalid gateway image reference: {self.image!r}")
         if not 0 < self.cpus <= 8:

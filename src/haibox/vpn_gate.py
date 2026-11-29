@@ -5,18 +5,21 @@ module turns the gateway's observed state into a single verdict, gathered from
 the gateway's own namespace through the runtime seam. A runner must never be
 started on the strength of ``vpn up`` alone.
 
-The checks are deliberately structural and source-local:
+Two tunnel modes are supported:
 
-* the container is managed by HAIBOX, is a VPN gateway for this profile, and is
-  running;
-* a tunnel interface exists (``wg0`` for WireGuard, ``tun0`` for OpenVPN);
-* the default route goes through that interface;
-* an exit-IP command succeeds and returns a nonempty address;
-* IPv6 is either tunnelled or has no default route (no silent leak).
+* ``full``: the default IPv4 route must go through the tunnel (commercial
+  privacy VPNs, WireGuard with AllowedIPs=0.0.0.0/0).
+* ``split``: declared private routes (e.g. HTB's 10.10.10.0/24) must go through
+  the tunnel, and no private route may use a non-tunnel device. HTB and THM
+  push lab routes rather than a default route, so requiring a default route
+  would reject a healthy lab connection.
+
+The container must be managed by HAIBOX, be a gateway for this profile, and be
+running. IPv6 must have no default route outside the tunnel. An optional
+host-public-IP comparison catches a full tunnel that still exits the host.
 
 There is no provider lookup, no "warn and continue", and no claim about the
-operator's authorisation. A tunnel whose exit IP matches the host's public IP is
-reported as a leak, because it means traffic is still leaving the workstation.
+operator's authorisation.
 """
 
 from __future__ import annotations
@@ -62,26 +65,77 @@ def _first_line(result: ExecResult) -> str:
     return result.stdout.strip().splitlines()[0].strip()
 
 
-def _default_route_via(text: str, interface: str) -> bool:
-    """True when the IPv4 default route is through ``interface``.
+def _routes_via(text: str, interface: str) -> list[str]:
+    """Return the destinations whose route uses ``interface``.
 
-    ``ip route`` prints ``default dev wg0 ...`` or ``default via 10.0.0.1 dev
-    wg0``. A route that exists but uses another device is not a tunnel route.
+    ``ip -4 route`` prints ``default via ... dev tun0`` and
+    ``10.10.10.0/24 via 10.10.16.1 dev tun0``. The device token is the final
+    authority; a route line that names another device is not tunnelled.
     """
 
+    result: list[str] = []
     for line in text.splitlines():
         parts = line.strip().split()
-        if parts and parts[0] == "default" and interface in parts:
-            return True
-    return False
+        if "dev" not in parts:
+            continue
+        if parts[parts.index("dev") + 1 : parts.index("dev") + 2] == [interface]:
+            result.append(parts[0])
+    return result
+
+
+def _default_route_via(text: str, interface: str) -> bool:
+    """True when the IPv4 default route is through ``interface``."""
+
+    return "default" in _routes_via(text, interface)
+
+
+def _route_covered(destination: str, required: ipaddress.IPv4Network) -> bool:
+    """Whether a route destination already covers ``required``."""
+
+    if destination == "default":
+        return True
+    try:
+        route = ipaddress.ip_network(destination, strict=False)
+    except ValueError:
+        return False
+    return isinstance(route, ipaddress.IPv4Network) and required.subnet_of(route)
+
+
+def _split_routes_ok(text: str, interface: str, routes: tuple[str, ...]) -> tuple[bool, str]:
+    """Every required private route must be via the tunnel.
+
+    A default route via the tunnel also satisfies a private route. A required
+    route covered by a larger tunnel route (e.g. 10.10.0.0/16 covering
+    10.10.10.0/24) is satisfied. Routes not via the tunnel never satisfy the
+    requirement.
+    """
+
+    tunnelled = _routes_via(text, interface)
+    missing: list[str] = []
+    for raw in routes:
+        try:
+            network = ipaddress.ip_network(raw, strict=True)
+        except ValueError:
+            return False, f"invalid required route: {raw}"
+        if not isinstance(network, ipaddress.IPv4Network) or not any(
+            _route_covered(destination, network) for destination in tunnelled
+        ):
+            missing.append(raw)
+    if missing:
+        return False, "not via tunnel: " + ", ".join(missing)
+    return True, "all required routes via " + interface
 
 
 def _ipv6_safe(text: str, interface: str) -> bool:
-    """IPv6 is safe when it has no default route or tunnels through the gateway."""
+    """IPv6 is safe when it has no default route outside the tunnel."""
 
     for line in text.splitlines():
         parts = line.strip().split()
-        if parts and parts[0] in ("default", "::/0") and interface not in parts:
+        if (
+            parts
+            and parts[0] in ("default", "::/0")
+            and ("dev" not in parts or parts[parts.index("dev") + 1] != interface)
+        ):
             return False
     return True
 
@@ -105,13 +159,9 @@ def verify_gateway(
 ) -> VpnGateResult:
     """Verify the gateway in its own namespace and return a fail-closed verdict.
 
-    ``host_public_ip`` is optional evidence supplied by the caller (typically a
-    command run on the host). When it is a valid address and the tunnel's exit
-    IP matches it, the tunnel is reported as leaking. The gateway itself never
-    receives the host value and no credential is read here.
-
-    ``commands`` lets tests replace the probe commands without touching the
-    runtime. Production uses the defaults below.
+    ``host_public_ip`` is optional evidence supplied by the caller. When a
+    valid address matches the tunnel's exit IP, the tunnel is reported as
+    leaking. ``commands`` lets tests replace probe commands.
     """
 
     profile = spec.profile_name
@@ -122,12 +172,12 @@ def verify_gateway(
         "profile": False,
         "running": False,
         "tunnel_interface": False,
-        "default_route": False,
+        "routes": False,
         "exit_ip": False,
         "no_host_exit_ip": True,
         "ipv6_safe": True,
     }
-    details: dict[str, str] = {}
+    details: dict[str, str] = {"mode": spec.mode}
     if info is None:
         details["gateway"] = f"not found: {spec.name}"
         return VpnGateResult(False, profile, spec.name, "absent", checks, details)
@@ -162,7 +212,14 @@ def verify_gateway(
         return VpnGateResult(False, profile, spec.name, state, checks, details)
 
     checks["tunnel_interface"] = interface in interface_out
-    checks["default_route"] = _default_route_via(route4_out, interface)
+    if spec.mode == "full":
+        checks["routes"] = _default_route_via(route4_out, interface)
+        details["routes"] = (
+            "default via " + interface if checks["routes"] else "no default via tunnel"
+        )
+    else:
+        checks["routes"], detail = _split_routes_ok(route4_out, interface, spec.routes)
+        details["routes"] = detail
     checks["exit_ip"] = _valid_ip(exit_out)
     checks["ipv6_safe"] = _ipv6_safe(route6_out, interface)
     details["tunnel_interface"] = interface
@@ -189,7 +246,12 @@ def require_gateway(
     result = verify_gateway(runtime, spec, **kwargs)
     if not result.ready:
         failed = ", ".join(name for name, ok in result.checks.items() if not ok)
-        reason = result.details.get("gateway") or result.details.get("probe") or "unknown failure"
+        reason = (
+            result.details.get("gateway")
+            or result.details.get("probe")
+            or result.details.get("routes")
+            or "unknown failure"
+        )
         raise VpnError(
             f"VPN gateway {spec.name!r} is not ready ({failed or 'unknown failure'}): {reason}"
         )

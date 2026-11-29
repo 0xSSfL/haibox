@@ -1,6 +1,7 @@
 # ADR-0018: A verified VPN tunnel gates runner start, not `vpn up`
 
-- Status: Accepted; implemented and unit-verified 2026-11-28
+- Status: Accepted; implemented and unit-verified 2026-11-28; split-tunnel
+  verification added 2026-11-29
 - Date: 2026-11-28
 - Related: ADR-0007 (VPN management is in scope), ADR-0012 (scoped network
   enforcement), ADR-0016 (egress proxy)
@@ -39,10 +40,15 @@ Ship the part that can be proven and refuse the part that cannot.
    gateway's own namespace, through the existing runtime seam, it checks:
    the container is managed by HAIBOX, is `haibox.kind=vpn-gateway`, carries
    `haibox.vpn=<profile>`, and is running; the expected tunnel interface
-   exists (`wg0` for WireGuard, `tun0` for OpenVPN); the IPv4 default route is
-   via that interface; an exit-IP request succeeds and returns an address; and
-   IPv6 has no default route outside the tunnel. Any failed check fails the
-   verdict. A runtime error during probing is a failed gate, never a pass.
+   exists (`wg0` for WireGuard, `tun0` for OpenVPN); an exit-IP request succeeds
+   and returns an address; and IPv6 has no default route outside the tunnel.
+   For a `full` profile the IPv4 default route must be via the tunnel. For a
+   `split` profile the required private lab routes must be via the tunnel,
+   including when a wider tunnel route covers them; a required route resolved
+   through the bridge fails the gate. HTB and THM push lab routes rather than a
+   default route, so a default-route-only gate would reject a healthy session.
+   Any failed check fails the verdict. A runtime error during probing is a
+   failed gate, never a pass.
 
 2. **`vpn up` verifies before it claims success.** If the probes fail it
    records `vpn.gateway.failed` and raises, leaving the container in place for
@@ -60,7 +66,12 @@ Ship the part that can be proven and refuse the part that cannot.
    skips the gate and behaves exactly as before. `preflight` reports the same
    check.
 
-5. **The runner is not rerouted, and the docs say so.** The gate proves the
+5. **Profiles declare the expected tunnel shape.** `vpn add` accepts
+   `--mode full|split` and repeatable `--route CIDR` for split profiles. Split
+   routes are validated as private CIDRs and stored host-only with the profile.
+   The runtime gateway spec carries the same mode and routes to the gate.
+
+6. **The runner is not rerouted, and the docs say so.** The gate proves the
    tunnel is healthy; it does not put runner traffic through it. Transparent
    routing and the kill switch remain unimplemented and are stated as such in
    the command output, the user guide, and `docs/verification-status.md`.
@@ -82,6 +93,10 @@ Ship the part that can be proven and refuse the part that cannot.
   gateway; runner traffic still uses the runner's own network. A runner
   started against a healthy gateway does not use it. This is the central
   limitation and it is not softened anywhere.
+- **Split mode verifies routes, not scope or traffic selection.** It proves
+  the declared private destinations are reachable through the tunnel device in
+  the gateway namespace. It does not prove a runner uses those routes, that the
+  provider pushed only those routes, or that no other process changes them.
 - **The probes are heuristic.** A tunnel that exists but blackholes traffic,
   or a `wg0` interface that is up with a stale peer, can pass. The exit-IP
   request is the only end-to-end signal and it depends on that URL being
