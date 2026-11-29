@@ -1,15 +1,16 @@
 """CLI for the restricted AI broker.
 
 This is the host-side control surface for ADR-0020.  It generates and
-inspects the per-engagement broker credential and evaluates the policy a
-brokered request must satisfy.  It never starts a socket, never talks to
-Docker, and never grants an ``exploit`` approval — the whole point of the
-ceiling is that the broker cannot be a way around the manual lane.
+inspects the per-engagement broker credential, evaluates the policy a
+brokered request must satisfy, and can serve that policy over a local
+Unix-domain socket.  It never exposes the Docker socket, never grants an
+``exploit`` approval, and the socket dispatcher only has read-only handlers.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import typer
 from rich.console import Console
@@ -24,6 +25,7 @@ from haibox.broker import (
     load_token_digest,
     require_broker_request,
 )
+from haibox.broker_socket import BrokerLimits, BrokerServer, build_host_dispatcher
 from haibox.cli.context import get_context
 from haibox.errors import HAIBOXError
 from haibox.models import ActionClass
@@ -196,6 +198,77 @@ def broker_decide(
         return
     console.print(f"REFUSED [{escape(decision.code)}]: {escape(decision.reason)}")
     raise typer.Exit(code=1)
+
+
+@broker_app.command("serve")
+def broker_serve(
+    ctx: typer.Context,
+    engagement_id: str = typer.Argument(..., help="Engagement the broker serves."),
+    socket_path: str = typer.Option(
+        "", "--socket", help="Socket path. Defaults to <engagement dir>/broker/broker.sock."
+    ),
+    once: bool = typer.Option(
+        False, "--once", help="Serve exactly one connection, then exit."
+    ),
+) -> None:
+    """Serve the broker policy over a local Unix-domain socket.
+
+    The socket is mode 0600 in a 0700 directory, accepts only this operating
+    system user, and dispatches only the read-only handlers built here. The
+    Docker socket is never exposed and no command is forwarded to a runner.
+    """
+
+    obj = get_context(ctx)
+    engagement = obj.engagements().load(engagement_id)
+    token_file = obj.paths.broker_token_file(engagement_id)
+    if not token_file.is_file():
+        raise HAIBOXError(
+            f"no broker token for {engagement_id}; run 'haibox broker init "
+            f"{engagement_id}' first"
+        )
+    digest = load_token_digest(token_file)
+    policy = broker_policy_for(engagement)
+    path = (
+        obj.paths.broker_dir(engagement_id) / "broker.sock"
+        if not socket_path
+        else None
+    )
+    resolved = Path(socket_path).expanduser() if socket_path else path
+    assert resolved is not None
+    runtime = obj.get_runtime()
+    dispatcher = build_host_dispatcher(obj.engagements(), runtime)
+    server = BrokerServer(
+        resolved,
+        policy,
+        digest,
+        dispatcher,
+        limits=BrokerLimits(),
+    )
+    obj.audit(
+        "broker.served",
+        engagement=engagement_id,
+        data={
+            "socket": str(resolved),
+            "operations": list(dispatcher.operations()),
+            "once": once,
+        },
+    )
+    if not obj.json_output:
+        console.print(
+            f"Serving broker for [bold]{escape(engagement_id)}[/bold] at "
+            f"{escape(str(resolved))}"
+        )
+        console.print(f"Read-only operations: {', '.join(dispatcher.operations())}")
+        console.print("Press Ctrl+C to stop.")
+    try:
+        if once:
+            server.serve_once()
+        else:
+            server.serve_forever()
+    except KeyboardInterrupt:
+        server.request_stop()
+    finally:
+        obj.audit("broker.stopped", engagement=engagement_id, data={"socket": str(resolved)})
 
 
 __all__ = ["broker_app"]

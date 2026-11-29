@@ -386,17 +386,20 @@ surgery.
 **Goal:** add an AI lane without giving it the Docker socket.
 
 - [ ] broker service implementing `ContainerRuntime` over a narrow RPC.
-      **Enforcement core delivered (2026-11-29, ADR-0020):** `haibox.broker`
-      decides every request with a pure predicate — a per-engagement action
-      ceiling that cannot be set to `exploit`, a deny-by-default operation
-      allowlist that refuses mutating operations, and a constant-time bearer
-      check against a stored SHA-256 digest (`0600`, no symlinks). 25 unit
-      tests cover the ordering, the ceiling, the allowlist, the credential
-      modes, and the fail-closed paths; `haibox broker init|show|verify|decide`
-      is the control surface and `decide` exits 1 on refusal. **Not
-      implemented:** the socket transport, an accept loop, the model adapter,
-      and the AI runner image. Nothing in this change starts a socket or talks
-      to a model.
+      **Enforcement core and socket delivered (2026-11-29, ADR-0020):**
+      `haibox.broker` decides every request with a pure predicate — a
+      per-engagement action ceiling that cannot be set to `exploit`, a
+      deny-by-default operation allowlist that refuses mutating operations,
+      and a constant-time bearer check against a stored SHA-256 digest
+      (`0600`, no symlinks). `haibox.broker_socket` adds a local Unix-domain
+      socket (mode 0600 in a 0700 directory, `SO_PEERCRED` owner check, bounded
+      JSON requests) with an explicitly registered dispatcher: there is no
+      generic command passthrough, and `run` has no handler until a separate
+      AI runner image exists. 35 socket tests cover parsing limits, the owner
+      check, refusal paths, and cleanup; `haibox broker serve` was exercised
+      on the real CLI. **Not implemented:** the model adapter, the AI runner
+      image, and the `run` handler over the socket. Nothing here talks to a
+      model.
 - [ ] separate AI runner image, workspace, network, and identity;
 - [x] action classes exist and are recorded (ADR-0013); the broker must enforce a
       ceiling with them and may never run `exploit` without human approval.
@@ -416,14 +419,15 @@ surgery.
 mount a host path, read a secret, or reach another engagement; every AI action
 is attributable in the audit log.
 
-**Status (2026-11-29):** the enforcement core is delivered and unit-verified
-(ADR-0020). The exit criterion is now executable at the decision layer: a
-request above the ceiling, an `exploit` request, a request for a mutating
-operation, and a request for another engagement are all refused before
-anything is forwarded, and every decision is auditable. The remaining work —
-the socket, the model adapter, the AI runner image, and the independent scope
-enforcement inside the brokered run — is what turns that decision layer into
-a live lane; it is **not** implemented and is not claimed.
+**Status (2026-11-29):** the enforcement core and the local socket transport
+are delivered and unit-verified (ADR-0020). The exit criterion is now
+executable at the decision layer: a request above the ceiling, an `exploit`
+request, a request for a mutating operation, and a request for another
+engagement are all refused before anything is forwarded, and every decision
+is auditable. The remaining work — the model adapter, the AI runner image,
+and the independent scope enforcement inside a brokered `run` — is what turns
+that decision layer into a live lane; it is **not** implemented and is not
+claimed.
 
 ## M5 — VPN gateway
 

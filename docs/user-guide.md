@@ -472,15 +472,19 @@ example `haibox --json custom-tools list`.
 | `show ENGAGEMENT [--json]` | Print the ceiling, approved operations, and whether a token is configured. |
 | `verify ENGAGEMENT --token-stdin` | Check a presented token and the policy; refuse on a mismatch. |
 | `decide ENGAGEMENT OPERATION [--action-class CLASS] --token-stdin` | Evaluate one request; exit 1 when refused. |
+| `serve ENGAGEMENT [--socket PATH] [--once]` | Serve the policy over a local Unix socket; read-only handlers only. |
 
 The broker is the restricted AI lane (ADR-0020). It stores only a SHA-256 of
 the token, compares in constant time, and enforces a per-engagement action
 ceiling that can never be `exploit`. `exploit` and mutating operations
 (`container.rm`, `secret.read`, and the like) are refused before anything
-runs. This change ships the decision core and this CLI; the socket, model
-adapter, and AI runner image are not implemented yet, and the manual lane is
-unchanged. Pass `--token-stdin` rather than `--token` to keep the secret out
-of shell history and process listings.
+runs. `serve` binds a mode-0600 socket in a 0700 directory, accepts only the
+owning OS user via `SO_PEERCRED`, and dispatches only `engagement.status`,
+`scope.show`, and `container.status`; there is no command passthrough and
+`run` has no handler. The model adapter and AI runner image are not
+implemented yet, and the manual lane is unchanged. Pass `--token-stdin`
+rather than `--token` to keep the secret out of shell history and process
+listings.
 
 ### 7.14 `gui`
 
