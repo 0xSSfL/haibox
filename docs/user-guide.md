@@ -135,7 +135,7 @@ is omitted.
 | **Secret** | Host-side key/value store, mode 0600, plaintext at rest. Values are never printed by the CLI. |
 | **Audit** | Hash-chained JSONL. Every mutation and Docker command is appended; `audit verify` checks the chain. |
 | **Image definition** | `images/<name>/Dockerfile` plus `manifest.yaml` with a pinned base digest, snapshot, tool versions, and verification commands. |
-| **Custom tools** | A host-only directory at `<config_dir>/custom-tools/` mounted read-only into every runner at `/opt/haibox/custom-tools`; `bin/` is prepended to `PATH`. HAIBOX never executes these tools on the host. |
+| **Custom tools** | A host-only directory at `<config_dir>/custom-tools/`. Only the tools a runner's profile may see are copied into `custom-tools/rendered/<profile>/` and mounted read-only at `/opt/haibox/custom-tools`; `bin/` is prepended to `PATH`. HAIBOX never executes these tools on the host. |
 
 ### Engagement lifecycle
 
@@ -449,20 +449,34 @@ with `--require-vpn NAME` refuses to start until that gateway is verified.
 | Command | Purpose |
 |---|---|
 | `init` | Create `custom-tools/`, `bin/`, `share/`, and an empty manifest. |
-| `add NAME SOURCE [--description TEXT] [--force]` | Copy a regular host file into `bin/NAME` (mode 0755) and record its SHA-256 digest. |
-| `list` / `--json` | Show registered tool names, paths, descriptions, and truncated digests. |
+| `add NAME SOURCE [--description TEXT] [--profile NAME]... [--force]` | Copy a regular host file into `bin/NAME` (mode 0755), record its SHA-256 digest, and optionally scope it to one or more profiles. |
+| `list` / `--json` | Show registered tool names, paths, profile scopes, descriptions, and truncated digests. |
+| `show PROFILE [--json]` | Show the tools that profile's runners would actually receive, plus the rendered mount path. |
 | `remove NAME [--yes]` | Remove the registered tool and its file. |
 | `path` | Print the host custom-tools directory. |
-| `verify` | Structurally verify directories, symlinks, permissions, and digests without executing anything. |
-| `check-reader --uid UID --gid GID` | Check that a runner identity can read the mounted files. |
+| `verify [--profile NAME]` | Structurally verify directories, symlinks, permissions, and digests without executing anything; with `--profile`, also report that profile's render and mount. |
+| `check-reader --uid UID --gid GID [--profile NAME]` | Check that a runner identity can read the mounted files, or the rendered mount for one profile. |
 
-These tools are available to all profiles. Put self-contained executables in
-`bin/` or data in `share/`; the image supplies interpreters and libraries.
-HAIBOX refuses symlinks, files larger than 64 MiB, invalid names, and paths
-outside `bin/`. It does not run setup scripts on the host or modify a runner
-image. Container create/start fail closed if the directory is broken or the
-runner UID/GID cannot read it. Root `--json` goes before the subcommand, for
-example `haibox --json custom-tools list`.
+Tools are global unless `--profile` narrows them. Scoping is enforced by
+materialisation: HAIBOX copies only the tools a profile may see into
+`custom-tools/rendered/<profile>/` and mounts that copy, so a tool scoped to
+another profile is absent from the mount rather than merely off `PATH`. A
+profile with no visible tools gets no mount and no `PATH` change.
+
+```bash
+haibox custom-tools add webshell ~/tools/webshell --profile web-security
+haibox custom-tools add osint-helper ~/tools/osint-helper --profile osint
+haibox custom-tools add wordlist.sh ~/tools/wordlist.sh   # every profile
+haibox custom-tools show web-security
+```
+
+Put self-contained executables in `bin/` or data in `share/`; the image supplies
+interpreters and libraries. HAIBOX refuses symlinks, files larger than 64 MiB,
+invalid names, unknown profile names, and paths outside `bin/`. It does not run
+setup scripts on the host or modify a runner image. Container create/start fail
+closed when the directory is broken or the runner UID/GID cannot read it, and
+refuse to start silently without tools you registered. Root `--json` goes before
+the subcommand, for example `haibox --json custom-tools list`.
 
 ### 7.13 `broker`
 

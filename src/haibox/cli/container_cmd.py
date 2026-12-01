@@ -13,7 +13,7 @@ from rich.table import Table
 
 from haibox.cli import ui
 from haibox.cli.context import AppContext, get_context
-from haibox.custom_tools import ensure_custom_tools_readable
+from haibox.custom_tools import ensure_custom_tools_readable, require_custom_tools
 from haibox.engagement import EngagementManager
 from haibox.errors import ContainerError
 from haibox.models import Engagement
@@ -52,6 +52,18 @@ def require_vpn_gate(obj: AppContext, engagement: Engagement, runtime: Container
 
 def _spec(obj: AppContext, engagement: Engagement) -> ContainerSpec:
     return ContainerSpec.from_engagement(engagement, obj.paths)
+
+
+def _require_custom_tools(obj: AppContext) -> None:
+    """Refuse a runner start when initialized custom tools are broken.
+
+    The mount is rendered from a verified manifest, so a tampered file simply
+    vanishes from the mount. That is the right default for the runner, but the
+    operator who added the tool has to be told rather than quietly handed a
+    container without it.
+    """
+
+    require_custom_tools(obj.paths)
 
 
 def _ensure_scoped_policy(
@@ -143,6 +155,7 @@ def _ensure_running(obj: AppContext, engagement: Engagement) -> tuple[ContainerR
     scope_hash = compute_scope_hash(scope)
     runtime = obj.get_runtime()
     require_vpn_gate(obj, engagement, runtime)
+    _require_custom_tools(obj)
     spec = _spec(obj, engagement)
     info = runtime.inspect_container_optional(spec.name)
     target = spec.name
@@ -191,6 +204,7 @@ def container_create(
     scope = EngagementManager(obj.paths).require_active_scope(engagement.id)
     runtime = obj.get_runtime()
     require_vpn_gate(obj, engagement, runtime)
+    _require_custom_tools(obj)
     spec = _spec(obj, engagement)
     if runtime.inspect_container_optional(spec.name) is not None:
         raise ContainerError(f"container already exists: {spec.name}")

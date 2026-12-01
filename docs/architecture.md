@@ -73,7 +73,7 @@ Command groups:
 | `secret` | Set, list, remove host-only secrets |
 | `audit` | Verify and tail the hash chain |
 | `vpn` | Store host-only profiles; start/stop a separate gateway |
-| `custom-tools` | Manage a host-only tool directory mounted read-only into all runners |
+| `custom-tools` | Manage a host-only tool directory mounted read-only into runners, scoped per profile |
 | `doctor` | Check directories, profiles, endpoint policy, daemon |
 
 ### 3.2 Configuration and profiles (`config.py`, `profiles.py`, `models.py`)
@@ -93,18 +93,30 @@ engagement.
 
 ### 3.2.1 Custom tools (`custom_tools.py`)
 
-A single host-only directory under `<config_dir>/custom-tools/` is available to
-every profile. `haibox custom-tools` registers regular files under `bin/`,
-records their SHA-256 digests in a strict YAML manifest, and structurally
-verifies the directory. HAIBOX never executes these files on the host and never
-runs a user-provided installer.
+A single host-only directory under `<config_dir>/custom-tools/` holds registered
+tools. `haibox custom-tools` registers regular files under `bin/`, records their
+SHA-256 digests in a strict YAML manifest, and structurally verifies the
+directory. HAIBOX never executes these files on the host and never runs a
+user-provided installer.
+
+A tool may be scoped to named profiles (`--profile web-security`). Empty scope
+means global, so manifests written before the field existed still load. Scope is
+enforced by materialisation, not filtering: `materialize_profile_tools()` copies
+only the tools a profile may see into
+`custom-tools/rendered/<profile>/`, and that copy is what gets mounted. A tool
+scoped to another profile is therefore absent from the mount, not merely off
+`PATH`, and a profile with no visible tools gets no mount and no `PATH` change.
+The rendered manifest and per-tool digests are compared before reuse, so the
+copy is skipped when nothing changed and a stale render cannot widen a scope.
 
 For a valid directory, `ContainerSpec` adds one fixed read-only bind mount at
 `/opt/haibox/custom-tools`, sets `HAIBOX_CUSTOM_TOOLS`, and prepends its `bin/`
 directory to `PATH`. No profile or CLI flag can change the target, make the
 mount writable, or add another custom mount. `container create`/`up` check that
-the configured runner UID/GID can traverse and read the mounted files and fail
-closed otherwise. See ADR-0019.
+the configured runner UID/GID can traverse and read the mounted files, and
+refuse to start when an initialized directory is invalid, so a broken tool
+directory cannot become a runner that silently lacks the tools the operator
+registered. See ADR-0019.
 
 ### 3.3 Engagement lifecycle (`engagement.py`, `paths.py`)
 

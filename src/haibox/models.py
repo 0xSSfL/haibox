@@ -526,12 +526,20 @@ class Profile(StrictModel):
 
 
 class CustomTool(StrictModel):
-    """A host-provided tool exposed read-only inside engagement runners."""
+    """A host-provided tool exposed read-only inside engagement runners.
+
+    ``profiles`` scopes a tool to specific engagement profiles. An empty list
+    means the tool is global and is exposed to every profile, which keeps
+    existing manifests working. A non-empty list exposes it only to the named
+    profiles, so a ``web-security`` tool is not mounted into a ``core`` or
+    ``osint`` runner.
+    """
 
     name: str
     file: str
     description: str = ""
     sha256: str
+    profiles: list[str] = Field(default_factory=list)
 
     @field_validator("name")
     @classmethod
@@ -539,6 +547,15 @@ class CustomTool(StrictModel):
         if not _NAME_RE.fullmatch(value):
             raise ValueError("invalid custom tool name")
         return value
+
+    @field_validator("profiles")
+    @classmethod
+    def _valid_profiles(cls, values: list[str]) -> list[str]:
+        cleaned = sorted({value.strip() for value in values})
+        for value in cleaned:
+            if not _NAME_RE.fullmatch(value):
+                raise ValueError(f"invalid profile name for custom tool: {value!r}")
+        return cleaned
 
     @field_validator("file")
     @classmethod
