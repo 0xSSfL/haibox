@@ -14,8 +14,12 @@ and the seams reserved for VPN and AI work.
 
 ## 1. Design goals
 
-1. **One engagement, one container, one network.** An engagement cannot address
-   another engagement's container, workspace, secrets, or evidence.
+1. **One engagement, one network, isolated containers.** An engagement cannot
+   address another engagement's container, workspace, secrets, or evidence.
+   Today an engagement has one runner. ADR-0021 (design only) would allow a
+   second, AI-role container in the same engagement, built by the same
+   validated spec path, so isolation stays per-container while the cardinality
+   changes from one to at most two.
 2. **The host is the trusted computing base.** Secrets, evidence, reports, and
    audit logs live on the host and are never mounted into an engagement.
 3. **Deny by default.** Every container option is constructed by
@@ -518,6 +522,15 @@ that has no generic passthrough. What is **not** built is the model adapter,
 the AI runner image, and a `run` handler over the socket; `haibox broker` is
 the host-side control surface for the decision layer and the read-only
 handlers.
+
+The collaboration model for a second, AI-role container inside one engagement
+is recorded in ADR-0021 and is design only. That record also corrects several
+statements about ARTEX in issue #24 that do not match the upstream source at
+the cited commit: ARTEX is AGPL-3.0, it ships JWT auth (`server/auth.go`), it
+does not expose `7331` and has no `ServerHost`/`ServerPort` config, its rate
+limiter in `egress/` is not a domain allowlist, and its agent loop is the
+external `norma` dependency rather than ARTEX code. On that basis the record
+rejects code reuse and keeps only the ideas.
 
 ### VPN gateway
 

@@ -63,6 +63,7 @@
 | Engagement container | Runs untrusted tools and target-facing code | Untrusted |
 | Target | May be malicious and may exploit the runner | Untrusted |
 | AI model / agent (future) | Proposes and may execute tool commands | Untrusted |
+| AI worker lane (future) | Second managed container, non-root, broker-only channel, no shared writable workspace | Untrusted, same as a runner |
 | Image/tool supply chain | Provides binaries executed in the runner | Untrusted until pinned |
 | Custom-tools files | Operator-provided scripts and data mounted into runners | Untrusted inside the runner; never executed on the host |
 | Trusted VPN gateway | Optional dedicated container that owns a tunnel | Trusted with `NET_ADMIN` and `/dev/net/tun`; never a runner |
@@ -468,6 +469,28 @@ with an allowlisted operation set; the broker enforces scope and resource
 policy independently of the model; tool output is treated as untrusted data;
 secrets are not in the AI context; the AI runner has its own workspace and
 network. The manual lane must remain fully functional without the broker.
+
+**Design recorded 2026-12-01 (ADR-0021), still unimplemented.** The lane is
+specified as a second `ContainerSpec` built by the same validated
+`from_engagement()` path with role `ai-worker`, so it inherits every runner
+invariant rather than adding a weaker one. It carries a distinct role label so
+an action can be attributed to a lane. It communicates only over the ADR-0020
+Unix socket with its own token: no HTTP service, no JWT, no web UI, no Docker
+socket. It does **not** share a writable workspace with the manual lane;
+findings cross through a broker operation that records actor, task id, scope
+decision, and digest, because a shared writable mount would be an unaudited
+path into the human's evidence. Tool surface starts with no MCP, no browser, and
+no shell, and MCP is deferred behind its own threat analysis. Because `scoped`
+still has no external egress, the first AI milestone is restricted to
+`isolated` and `none`; reaching authorized external targets is blocked, not
+assumed.
+
+**Residual risk:** attribution is only as strong as the label and the broker
+token. A model that leaks its token leaks its own allowlisted authority until
+rotation (ADR-0020 has no per-request signing or expiry). Prompt injection is
+reduced, not eliminated: the broker bounds *what* the AI can ask for, not
+*whether* it was tricked into asking. Nothing in this design has been built or
+tested, so it is a claim about structure, not about behaviour.
 
 ### T15. Operator error
 
