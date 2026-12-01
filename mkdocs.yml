@@ -89,6 +89,7 @@ nav:
           - ADR-0018: adr/0018-verified-vpn-gate.md
           - ADR-0019: adr/0019-host-custom-tools.md
           - ADR-0020: adr/0020-restricted-ai-broker.md
+          - ADR-0021: adr/0021-collaborating-ai-worker-lane.md
 
 copyright: "© 2026 HAIBOX contributors · Built by 0xSSfL"
 

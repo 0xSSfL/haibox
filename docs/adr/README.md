@@ -20,6 +20,9 @@
 | [0016](0016-vault-identity-sink-and-scoped-egress.md) | Vault identity, off-VM sink, workspace quotas, scoped egress | Accepted; vault/sink/egress implemented in M2; workspace quota refused as a release blocker |
 | [0017](0017-window-enforcement-in-the-matcher.md) | Enforce the scope window in the matcher, not only in runner gates | Accepted; implemented and unit-verified |
 | [0018](0018-verified-vpn-gate.md) | A verified VPN tunnel gates runner start, not `vpn up` | Accepted; implemented and unit-verified |
+| [0019](0019-host-custom-tools.md) | Host-managed custom tools for runners, scoped per profile | Accepted; real-Docker verified |
+| [0020](0020-restricted-ai-broker.md) | The AI broker enforces a policy ceiling, never a Docker socket | Accepted; enforcement core and socket implemented |
+| [0021](0021-collaborating-ai-worker-lane.md) | A collaborating AI worker lane inside one engagement | Proposed; design only |
 
 An ADR is required for any change that weakens a security invariant listed in
 `SECURITY.md`. Supersede an ADR with a new record; do not edit history.

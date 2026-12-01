@@ -429,6 +429,21 @@ and the independent scope enforcement inside a brokered `run` — is what turns
 that decision layer into a live lane; it is **not** implemented and is not
 claimed.
 
+**Collaboration design (2026-12-01, ADR-0021, issue #24):** the shape of the
+AI lane is now recorded. It is a second `ContainerSpec` in the same engagement
+with role `ai-worker`, built by the same validated `from_engagement()` path, so
+it inherits every runner invariant; it carries a role label for audit
+attribution, talks only over the ADR-0020 socket with its own token, and does
+not share a writable workspace with the manual lane — findings cross through a
+brokered operation that records actor, task id, scope decision, and digest. The
+tool surface starts with no MCP, no browser, and no shell. Reading the upstream
+at the cited commit changed the reuse decision: ARTEX is AGPL-3.0 against an
+MIT project, ships JWT auth, has no `7331` service or `ServerHost`/`ServerPort`
+config, and its agent loop is the external `norma` dependency, so only the
+ideas are reused and no code is vendored. Because `scoped` still has no
+external egress (ADR-0012), the first AI milestone is restricted to `isolated`
+and `none`. Nothing in this design is built.
+
 ## M5 — VPN gateway
 
 **Goal:** safe external engagements.
