@@ -119,16 +119,20 @@ server limits blast radius. That host must not hold unrelated credentials.
 changes after registration, and every runner mounts it.
 
 **Current mitigations:** host-only management CLI; strict manifest with tool
-name/path/digest; regular files only, no symlinks; 64 MiB per-file cap; fixed
-read-only mount at `/opt/haibox/custom-tools`; runner UID/GID readability check
-before Docker create; structural verification with fail-closed availability;
-audit entries for add/remove/init; no setup-script execution on the host.
+name/path/digest; optional per-profile scope enforced by mounting only the
+rendered copy of the visible tools, so a scoped-out tool's bytes never reach the
+runner; regular files only, no symlinks; 64 MiB per-file cap; fixed read-only
+mount at `/opt/haibox/custom-tools`; runner UID/GID readability check before
+Docker create; a refusal to start when an initialized directory is invalid;
+structural verification with fail-closed availability; audit entries for
+add/remove/init; no setup-script execution on the host.
 
 **Residual risk:** a trusted host user can replace a tool and update its digest.
 The tool runs with the runner's existing privileges and network reach. HAIBOX
 does not sandbox custom tools beyond the normal runner boundary, does not
 execute them during CLI provisioning, and does not claim they are reviewed or
-malware-free.
+malware-free. Per-profile scope limits which runner sees a tool; it is not a
+sandbox for the tool inside the runner that does see it.
 
 ### T2. Cross-engagement access
 

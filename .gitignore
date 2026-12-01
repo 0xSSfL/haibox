@@ -20,6 +20,12 @@ build/
 # MkDocs build output
 site/
 
+# Local tooling state and scratch research checkouts. Neither is part of
+# HAIBOX; long-form research that belongs in the repository lives under
+# docs/superpowers/.
+.opencode/
+haibox-research/
+
 # Reference checkout of the Exegol project (ThePorgs org), cloned for
 # comparison only. Not part of HAIBOX and never built or shipped.
 haibox-refrence/

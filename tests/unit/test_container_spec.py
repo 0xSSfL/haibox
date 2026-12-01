@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from haibox.errors import ValidationError
-from haibox.models import Engagement, Healthcheck
+from haibox.custom_tools import require_custom_tools
+from haibox.engagement import EngagementManager
+from haibox.errors import ConfigError, ValidationError
+from haibox.models import Engagement, Healthcheck, Scope
 from haibox.paths import Paths
 from haibox.runtime.spec import ContainerSpec, ensure_workspace_ownership
 
@@ -211,17 +213,120 @@ def test_custom_tools_mount_is_read_only_and_on_path(
     args = spec.to_create_args()
     mounts = _mounts(args)
 
-    assert spec.custom_tools == paths.custom_tools_dir
+    rendered = paths.custom_tools_dir / "rendered" / engagement.profile
+    assert spec.custom_tools == rendered
     assert len(mounts) == 3
-    assert (
-        f"source={paths.custom_tools_dir},target=/opt/haibox/custom-tools,readonly" in mounts[2]
-    )
+    assert f"source={rendered},target=/opt/haibox/custom-tools,readonly" in mounts[2]
     assert spec.environment["HAIBOX_CUSTOM_TOOLS"] == "/opt/haibox/custom-tools"
     assert spec.environment["PATH"] == (
         f"{CUSTOM_TOOLS_BIN_CONTAINER_PATH}:"
         "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
     )
-    assert spec.describe()["custom_tools"] == str(paths.custom_tools_dir)
+    assert spec.describe()["custom_tools"] == str(rendered)
+
+
+def test_custom_tools_are_scoped_per_profile(
+    engagement: Engagement, paths: Paths, tmp_path: Path
+) -> None:
+    from haibox.custom_tools import add_tool, initialize
+
+    initialize(paths)
+    web = tmp_path / "web-only"
+    web.write_text("#!/bin/sh\necho web\n", encoding="utf-8")
+    every = tmp_path / "everywhere"
+    every.write_text("#!/bin/sh\necho all\n", encoding="utf-8")
+    add_tool(paths, "webonly", web, profiles=["web-security"])
+    add_tool(paths, "everywhere", every)
+
+    web_spec = ContainerSpec.from_engagement(engagement, paths)
+    assert web_spec.custom_tools is not None
+    web_bin = web_spec.custom_tools / "bin"
+    assert {item.name for item in web_bin.iterdir()} == {"webonly", "everywhere"}
+
+    osint = EngagementManager(paths).create(
+        "osint-run",
+        name="OSINT run",
+        scope=Scope(allowed=["10.10.20.7"]),
+        uid=os.getuid(),
+        gid=os.getgid(),
+        profile_name="osint",
+        set_current=False,
+    )
+    osint_spec = ContainerSpec.from_engagement(osint, paths)
+    assert osint_spec.custom_tools is not None
+    osint_bin = osint_spec.custom_tools / "bin"
+    assert {item.name for item in osint_bin.iterdir()} == {"everywhere"}
+
+
+def test_custom_tools_render_is_reused_when_unchanged(
+    engagement: Engagement, paths: Paths, tmp_path: Path
+) -> None:
+    from haibox.custom_tools import add_tool, initialize, materialize_profile_tools
+
+    initialize(paths)
+    source = tmp_path / "tool"
+    source.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    add_tool(paths, "tool", source)
+
+    first = materialize_profile_tools(paths, engagement.profile)
+    assert first is not None
+    stamp = first.stat().st_mtime_ns
+    second = materialize_profile_tools(paths, engagement.profile)
+    assert second == first
+    # An unchanged render is not rewritten, so read-only spec builds stay cheap.
+    assert second.stat().st_mtime_ns == stamp
+
+    add_tool(paths, "second", source, profiles=[engagement.profile])
+    third = materialize_profile_tools(paths, engagement.profile)
+    assert third is not None
+    assert {item.name for item in (third / "bin").iterdir()} == {"tool", "second"}
+
+
+def test_custom_tools_render_refuses_a_tampered_source(
+    engagement: Engagement, paths: Paths, tmp_path: Path
+) -> None:
+    from haibox.custom_tools import add_tool, initialize, materialize_profile_tools
+
+    initialize(paths)
+    source = tmp_path / "tool"
+    source.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    add_tool(paths, "tool", source)
+    (paths.custom_tools_dir / "bin" / "tool").write_text("#!/bin/sh\necho pwned\n")
+
+    # A tampered tool makes the whole directory unverified, so nothing is
+    # rendered for any profile. The explicit gate turns that into an error.
+    assert materialize_profile_tools(paths, engagement.profile) is None
+    assert ContainerSpec.from_engagement(engagement, paths).custom_tools is None
+    with pytest.raises(ConfigError, match="initialized but invalid"):
+        require_custom_tools(paths)
+
+
+def test_require_custom_tools_ignores_an_uninitialized_system(paths: Paths) -> None:
+    require_custom_tools(paths)
+
+
+def test_profile_without_tools_gets_no_mount(paths: Paths, tmp_path: Path) -> None:
+    from haibox.custom_tools import add_tool, initialize
+
+    initialize(paths)
+    source = tmp_path / "web-only"
+    source.write_text("#!/bin/sh\necho web\n", encoding="utf-8")
+    add_tool(paths, "webonly", source, profiles=["web-security"])
+
+    osint = EngagementManager(paths).create(
+        "osint-run",
+        name="OSINT run",
+        scope=Scope(allowed=["10.10.20.7"]),
+        uid=os.getuid(),
+        gid=os.getgid(),
+        profile_name="osint",
+        set_current=False,
+    )
+    spec = ContainerSpec.from_engagement(osint, paths)
+    assert spec.custom_tools is None
+    assert "HAIBOX_CUSTOM_TOOLS" not in spec.environment
+    assert "PATH" not in spec.environment
+    assert len(_mounts(spec.to_create_args())) == 2
 
 
 def test_custom_tools_path_must_be_a_real_directory(spec: ContainerSpec, tmp_path: Path) -> None:

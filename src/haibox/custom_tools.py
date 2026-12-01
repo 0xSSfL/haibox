@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import shutil
 import stat
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +37,11 @@ MAX_CUSTOM_TOOL_BYTES = 64 * 1024 * 1024
 # not override PATH, the custom bin directory is prepended to this value
 # rather than replacing it, so ordinary commands keep resolving.
 DEFAULT_RUNNER_PATH = "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Profile names are validated here rather than imported from haibox.profiles,
+# which imports this module's caller chain; the pattern is the same one
+# haibox.profiles uses so a value accepted here is accepted there too.
+_PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 
 def _copy_with_mode(source: Path, destination: Path, mode: int) -> None:
@@ -60,11 +68,7 @@ def _copy_with_mode(source: Path, destination: Path, mode: int) -> None:
 
 
 def _write_manifest(path: Path, manifest: CustomToolsManifest) -> None:
-    payload = yaml.safe_dump(
-        manifest.model_dump(mode="json"),
-        sort_keys=False,
-        allow_unicode=True,
-    ).encode("utf-8")
+    payload = _manifest_payload(manifest)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     fd, temp_name = tempfile.mkstemp(
         prefix=f".{path.name}-", suffix=".tmp", dir=str(path.parent)
@@ -145,12 +149,31 @@ def list_tools(paths: Paths) -> list[CustomTool]:
     return list(_load_manifest(paths).tools)
 
 
+def tools_for_profile(paths: Paths, profile: str) -> list[CustomTool]:
+    """Return the tools a runner of ``profile`` should see.
+
+    A tool with an empty ``profiles`` list is global. A tool whose ``profiles``
+    names this profile is included; a tool scoped to other profiles is not.
+    The result keeps manifest order, which is sorted by tool name.
+    """
+
+    if not custom_tools_available(paths):
+        return []
+    manifest = _load_manifest(paths)
+    selected: list[CustomTool] = []
+    for tool in manifest.tools:
+        if not tool.profiles or profile in tool.profiles:
+            selected.append(tool)
+    return selected
+
+
 def add_tool(
     paths: Paths,
     name: str,
     source: Path,
     *,
     description: str = "",
+    profiles: Sequence[str] = (),
     force: bool = False,
 ) -> CustomTool:
     initialize(paths)
@@ -164,10 +187,19 @@ def add_tool(
         raise ConfigError(f"custom tool source is not a regular file: {source}")
     if source.stat().st_size > MAX_CUSTOM_TOOL_BYTES:
         raise ConfigError(f"custom tool is larger than {MAX_CUSTOM_TOOL_BYTES} bytes")
+    scoped = sorted({item.strip() for item in profiles if item.strip()})
+    for item in scoped:
+        if not _PROFILE_NAME_RE.fullmatch(item):
+            raise ConfigError(f"invalid profile name for custom tool: {item!r}")
 
     destination = paths.custom_tools_dir / "bin" / name
     _copy_with_mode(source, destination, 0o755)
-    tool = CustomTool(name=name, file=f"bin/{name}", sha256=_sha256(destination))
+    tool = CustomTool(
+        name=name,
+        file=f"bin/{name}",
+        sha256=_sha256(destination),
+        profiles=scoped,
+    )
     if description.strip():
         tool = tool.model_copy(update={"description": description.strip()})
     tools = [item for item in manifest.tools if item.name != name]
@@ -221,6 +253,115 @@ def verify_structure(paths: Paths) -> list[str]:
         if _sha256(path) != tool.sha256:
             problems.append(f"{tool.name}: digest does not match the manifest")
     return problems
+
+
+def _manifest_payload(manifest: CustomToolsManifest) -> bytes:
+    return str(
+        yaml.safe_dump(
+            manifest.model_dump(mode="json"),
+            sort_keys=False,
+            allow_unicode=True,
+        )
+    ).encode("utf-8")
+
+
+def _render_is_current(root: Path, manifest: CustomToolsManifest) -> bool:
+    """True when ``root`` already holds exactly this manifest and its files.
+
+    Every spec build renders, including read-only commands such as
+    ``container logs``. Comparing the rendered manifest first keeps those from
+    rewriting the tree on each call, and a digest check keeps a hand-edited
+    render from being mounted.
+    """
+
+    if root.is_symlink() or not root.is_dir():
+        return False
+    rendered_manifest = root / "custom-tools.yaml"
+    if rendered_manifest.is_symlink() or not rendered_manifest.is_file():
+        return False
+    if rendered_manifest.read_bytes() != _manifest_payload(manifest):
+        return False
+    for tool in manifest.tools:
+        path = root / tool.file
+        if path.is_symlink() or not path.is_file():
+            return False
+        if _sha256(path) != tool.sha256:
+            return False
+    return True
+
+
+def materialize_profile_tools(paths: Paths, profile: str) -> Path | None:
+    """Return the read-only directory a runner of ``profile`` should mount.
+
+    Copying is deliberate. Only the tools this profile may see are copied, so
+    a tool scoped to another profile is not merely hidden from ``PATH``: its
+    bytes are not in the mount at all. Global tools are included everywhere.
+
+    The result lives under the engagement-independent ``rendered`` directory
+    and is replaced atomically, so a mount never sees a partial directory. The
+    copy is skipped when the existing render already matches. Returns ``None``
+    when the profile has no tools, which means no mount is added at all.
+    """
+
+    selected = tools_for_profile(paths, profile)
+    if not selected:
+        return None
+    rendered = CustomToolsManifest(
+        tools=[
+            CustomTool.model_validate(
+                {
+                    "name": tool.name,
+                    "file": tool.file,
+                    "sha256": tool.sha256,
+                    "description": tool.description,
+                }
+            )
+            for tool in selected
+        ]
+    )
+    root = paths.custom_tools_dir / "rendered" / profile
+    if _render_is_current(root, rendered):
+        return root
+
+    staging = paths.custom_tools_dir / f".rendered-{profile}"
+    if staging.exists():
+        shutil.rmtree(staging)
+    (staging / "bin").mkdir(parents=True, mode=0o755)
+    (staging / "share").mkdir(parents=True, mode=0o755)
+    for tool in rendered.tools:
+        source = paths.custom_tools_dir / tool.file
+        if source.is_symlink() or not source.is_file():
+            raise ConfigError(f"custom tool is missing or linked: {tool.name}")
+        if _sha256(source) != tool.sha256:
+            raise ConfigError(f"custom tool digest changed since it was added: {tool.name}")
+        _copy_with_mode(source, staging / "bin" / tool.name, 0o755)
+    _write_manifest(staging / "custom-tools.yaml", rendered)
+    root.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    if root.exists():
+        shutil.rmtree(root)
+    staging.replace(root)
+    return root
+
+
+def require_custom_tools(paths: Paths) -> None:
+    """Refuse to start a runner when an initialized tool directory is broken.
+
+    ``materialize_profile_tools`` returns ``None`` for an unavailable directory,
+    which correctly mounts nothing. Failing closed by silence would be wrong at
+    container creation time: the operator added a tool and would get a runner
+    without it and no error. This raises instead, and only for a directory that
+    was initialized at all, so an untouched system is unaffected.
+    """
+
+    root = paths.custom_tools_dir
+    if root.is_symlink() or not root.is_dir():
+        return
+    problems = verify_structure(paths)
+    if problems:
+        raise ConfigError(
+            "custom tools are initialized but invalid, refusing to start a runner "
+            f"without them: {'; '.join(problems)}"
+        )
 
 
 def ensure_custom_tools_readable(path: Path | None, uid: int, gid: int) -> None:

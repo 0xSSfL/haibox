@@ -171,10 +171,12 @@ class ContainerSpec:
             CUSTOM_TOOLS_BIN_CONTAINER_PATH,
             CUSTOM_TOOLS_CONTAINER_PATH,
             DEFAULT_RUNNER_PATH,
-            custom_tools_available,
+            materialize_profile_tools,
         )
 
-        custom_tools = paths.custom_tools_dir if custom_tools_available(paths) else None
+        # Only the tools this profile may see are rendered into the mount, so a
+        # tool scoped to another profile is absent rather than merely hidden.
+        custom_tools = materialize_profile_tools(paths, engagement.profile)
         if custom_tools is not None:
             path_value = environment.get("PATH") or DEFAULT_RUNNER_PATH
             environment["PATH"] = f"{CUSTOM_TOOLS_BIN_CONTAINER_PATH}:{path_value}"

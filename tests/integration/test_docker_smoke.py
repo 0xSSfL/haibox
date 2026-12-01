@@ -147,7 +147,7 @@ def test_custom_tools_are_mounted_read_only_and_on_path(
             f"image {spec.image} is not present; build it or set HAIBOX_TEST_IMAGE "
             "to an already-present image"
         )
-    assert spec.custom_tools == paths.custom_tools_dir
+    assert spec.custom_tools == paths.custom_tools_dir / "rendered" / created.profile
 
     try:
         runtime.create_container(spec)
@@ -181,6 +181,78 @@ def test_custom_tools_are_mounted_read_only_and_on_path(
             runtime.remove_container(spec.name, force=True)
         if spec.network != "none" and runtime.network_exists(spec.network):
             runtime.network_remove(spec.network)
+
+
+def test_a_tool_scoped_to_another_profile_is_absent_from_the_runner(
+    runtime: DockerCli, engagement
+) -> None:
+    """A web-security tool must not be reachable from an osint runner.
+
+    This is the behaviour the profile scope exists for: the tool is not just
+    off ``PATH``, its bytes are absent from the mount, so the runner cannot run
+    it by absolute path either.
+    """
+
+    manager, paths, created = engagement
+    initialize(paths)
+    source = paths.data_dir / "web-only-tool"
+    source.write_text("#!/bin/sh\necho web-only\n", encoding="utf-8")
+    add_tool(paths, "web-only-tool", source, profiles=["web-security"])
+    shared = paths.data_dir / "shared-tool"
+    shared.write_text("#!/bin/sh\necho shared\n", encoding="utf-8")
+    add_tool(paths, "shared-tool", shared)
+
+    osint = manager.create(
+        "integration-osint",
+        name="Integration OSINT engagement",
+        scope=Scope(allowed=["10.10.20.5"]),
+        uid=created.runtime.uid,
+        gid=created.runtime.gid,
+        profile_name="osint",
+        set_current=False,
+    )
+    spec = ContainerSpec.from_engagement(osint, paths)
+    test_image = os.environ.get("HAIBOX_TEST_IMAGE")
+    if test_image:
+        spec = dataclasses.replace(
+            spec,
+            image=test_image,
+            labels={**spec.labels, "haibox.image": test_image},
+        )
+    if not runtime.image_exists(spec.image):
+        pytest.skip(
+            f"image {spec.image} is not present; build it or set HAIBOX_TEST_IMAGE "
+            "to an already-present image"
+        )
+
+    try:
+        runtime.create_container(spec)
+        runtime.start_container(spec.name)
+
+        shared_run = runtime.exec_capture(spec.name, ["shared-tool"])
+        assert shared_run.ok, shared_run.stderr
+        assert shared_run.stdout.strip() == "shared"
+
+        out_of_scope = runtime.exec_capture(
+            spec.name,
+            [
+                "/bin/sh",
+                "-c",
+                "command -v web-only-tool; "
+                "test ! -e /opt/haibox/custom-tools/bin/web-only-tool",
+            ],
+        )
+        assert out_of_scope.ok, (
+            f"the web-security tool reached the osint runner: {out_of_scope.stdout}"
+        )
+        assert "web-only-tool" not in out_of_scope.stdout.strip()
+    finally:
+        if runtime.inspect_container_optional(spec.name) is not None:
+            runtime.remove_container(spec.name, force=True)
+        if spec.network != "none" and runtime.network_exists(spec.network):
+            runtime.network_remove(spec.network)
+        with contextlib.suppress(HAIBOXError):
+            manager.destroy(osint.id, force=True)
 
 
 def test_health_probe_is_observable(runtime: DockerCli, engagement) -> None:
